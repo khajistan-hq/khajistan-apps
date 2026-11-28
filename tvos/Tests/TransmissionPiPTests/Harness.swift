@@ -19,7 +19,7 @@ final class Watch {
     var cancelled = false
     func cancel() { cancelled = true }
 }
-final class TransmissionStore {
+@MainActor final class TransmissionStore {
     let auth = AuthStore()
     enum Schedule { case ready }
     let schedule = Schedule.ready
@@ -70,7 +70,7 @@ enum Transmission {
     }
     static func carrier(from data: Data, route: Route) throws -> URL { URL(string: "https://example.invalid/new")! }
 }
-final class AuthStore {
+@MainActor final class AuthStore {
     struct Session { let userId = "same-viewer" }
     var session: Session? = Session()
     var waitForToken = false
@@ -122,7 +122,7 @@ final class PictureInPicture {
     func stop() { stopped = true }
     func letGo() {}
 }
-final class RecordedSubtitles {
+@MainActor final class RecordedSubtitles {
     var tracks: [Int] = [1]
     var text: String? = "a line"
     var label = "Subtitles · English"
@@ -135,7 +135,7 @@ final class RecordedSubtitles {
 }
 
 /// The window's subtitles: read by `captions`, ended when the window restores or closes.
-final class ProgrammeSubtitleFollower {
+@MainActor final class ProgrammeSubtitleFollower {
     let subtitles: RecordedSubtitles
     let loaded: String?
     var ended = false
@@ -149,11 +149,11 @@ final class ProgrammeSubtitleFollower {
     func end(clearing: Bool = true) { ended = true; cleared = clearing }
 }
 /// A radio kept playing while the viewer is elsewhere; only what the credential handler touches.
-final class RadioAway {
+@MainActor final class RadioAway {
     var pip: PictureInPicture?
     let controller = PlayerController()
 }
-final class AppModel {
+@MainActor final class AppModel {
     var skin = 0
     var radioAway: RadioAway?
     var restoringTransmission: Int?
@@ -173,7 +173,7 @@ final class AppModel {
         // PRODUCTION_PREVIEW_OBSERVER
     }
 }
-final class Probe {
+@MainActor final class Probe {
     static var lastFollower: ProgrammeSubtitleFollower?
     var subtitles = RecordedSubtitles()
     var subtitleKey: String? = "programme-1"
@@ -200,7 +200,7 @@ final class Probe {
 }
 
 var failures = 0
-func check(_ name: String, mutate: (Probe) -> Void, accepted: Bool) {
+@MainActor func check(_ name: String, mutate: (Probe) -> Void, accepted: Bool) {
     let p = Probe()
     p.startPictureInPicture()
     mutate(p)
@@ -345,7 +345,7 @@ closed.pip.onEnd?()
 let closedEnds = Probe.lastFollower!.ended && Probe.lastFollower!.cleared && closed.model.transmissionPiP == nil
 print("\(closedEnds ? "PASS" : "FAIL") closing the window ends its subtitles and the channel")
 if !closedEnds { failures += 1 }
-func waitForBoundary(_ ready: () -> Bool) async -> Bool {
+@MainActor func waitForBoundary(_ ready: () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now.advanced(by: .seconds(2))
     while !ready() {
         if ContinuousClock.now >= deadline { return false }
@@ -353,7 +353,7 @@ func waitForBoundary(_ ready: () -> Bool) async -> Bool {
     }
     return true
 }
-Task {
+await Task { @MainActor in
     // Pause pressed while the channel retunes, then Play before the picture comes: Play wins.
     let retune = Probe()
     retune.startPictureInPicture()
@@ -455,5 +455,4 @@ Task {
         if !passed { failures += 1 }
     }
     exit(failures == 0 ? 0 : 1)
-}
-dispatchMain()
+}.value

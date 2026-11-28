@@ -135,9 +135,18 @@ final class PicsVidsUITests: XCTestCase {
         XCUIRemote.shared.press(.right)
         kjPause(6)
         kjScreenshot("pv-05-viewer-next", app: app)
+        // When the chosen tile is a video the viewer is a Reel, where the Right press above lit
+        // Save (PnvViewerView.reelMove; DESIGN.md: "Right lights Save … Left walks back and lets
+        // go"). With a control lit, Menu lets go of it and the viewer stays, by design. Left lets
+        // go first, so the one Menu below is always the Menu that leaves. Which kind the walk
+        // ends on depends on the shelves. The label is Debug-only, as these tests are.
+        let wasReel = surface.label == "video"
+        if wasReel { XCUIRemote.shared.press(.left); kjPause(1) }
+        print("PNVCLOSE " + (wasReel ? "reel: Left, then Menu" : "picture: Menu"))
         XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(tiles(app).firstMatch.waitForExistence(timeout: 20), "Menu must come back to the shelves")
-        XCTAssertFalse(surface.exists)
+        XCTAssertTrue(surface.waitForNonExistence(timeout: 15), "one Menu must close the viewer")
+        // A tile existing proves nothing (the shelves sit behind the viewer): focus must be on one.
+        XCTAssertTrue(focusedTile(app).waitForExistence(timeout: 20), "Menu must come back to the shelves, with a tile in focus")
     }
 
     /// Save and Collection in the viewer, lit by the remote: Down lights Save, Right Collection, Up
@@ -239,6 +248,51 @@ final class PicsVidsUITests: XCTestCase {
         kjScreenshot("pv-07-pictures", app: app)
     }
 
+    /// Up from a tile far to the right on the top shelf reaches the page's controls. The control
+    /// row covered only the left of the screen, so tvOS found nothing above a right-hand tile
+    /// and Up did nothing (CI, 2026-11-25: focus held by a tile at x 1134 for 4 presses).
+    func testUpFromARightHandTileReachesTheControls() {
+        let app = launch()
+        dismissNotice(app)
+        XCTAssertTrue(tiles(app).firstMatch.waitForExistence(timeout: 60))
+        kjPause(6)
+        for _ in 0..<6 where !focusedTile(app).exists { kjPress(.down, app: app) }
+        XCTAssertTrue(focusedTile(app).exists, "a tile on the top shelf takes focus")
+        let shuffle = app.buttons["pnvShuffle"]
+        XCTAssertTrue(shuffle.exists)
+        // Right along the top shelf until the focused tile sits wholly to the right of the controls.
+        for _ in 0..<12 where focusedTile(app).frame.minX < shuffle.frame.maxX + 40 { kjPress(.right, app: app) }
+        let from = focusedTile(app)
+        XCTAssertGreaterThan(from.frame.minX, shuffle.frame.maxX, "the walk reaches a tile right of the controls; at \(from.frame)")
+        let tileID = from.identifier
+        // A press that reports no move may only be slow: give it time before reading focus.
+        if !kjPress(.up, app: app) { kjPause(3) }
+        let now = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch.identifier
+        XCTAssertTrue(now.hasPrefix("pnvkind-") || now == "pnvShuffle", "Up from \(tileID) reaches the controls, got \(now)")
+    }
+
+    /// Down from the bar's right-hand end lands on the first control, Everything. The control row
+    /// spans the page, so this holds only while the page's default focus outranks the nearest
+    /// button, which under the bar's right end is Shuffle.
+    func testDownFromTheBarsRightEndLandsOnEverything() {
+        let app = launch()
+        dismissNotice(app)
+        XCTAssertTrue(app.buttons["pnvkind-all"].waitForExistence(timeout: 60))
+        kjPause(4)
+        XCTAssertTrue(kjIntoTopBar(app), "Up reaches the top bar")
+        for _ in 0..<8 { if !kjPress(.right, app: app) { break } }
+        // The walk must end right of the controls, or Down proves nothing about the nearest button.
+        let tab = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'nav-' AND hasFocus == true")).firstMatch
+        XCTAssertTrue(tab.exists, "focus is still in the top bar, got \(kjFocusKey(app))")
+        XCTAssertGreaterThan(tab.frame.midX, app.buttons["pnvShuffle"].frame.maxX, "the bar item sits right of Shuffle; on \(kjFocusKey(app))")
+        // And it is the bar's last item: a slow Right must not read as the end of the bar.
+        let lastX = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'nav-'")).allElementsBoundByIndex.map(\.frame.midX).max() ?? 0
+        XCTAssertEqual(tab.frame.midX, lastX, accuracy: 1, "the walk ends on the bar's last item; on \(kjFocusKey(app))")
+        if !kjPress(.down, app: app) { kjPause(3) }
+        kjPause(1)
+        XCTAssertTrue(app.buttons["pnvkind-all"].hasFocus, "Down from the bar lands on Everything, got \(kjFocusKey(app))")
+    }
+
     /// A Khajistan TV row and an account-hosted video, signed out. The row opens on its poster and
     /// says what it needs; the other plays.
     func testVideoAndKhajistanTVRow() {
@@ -273,7 +327,12 @@ final class PicsVidsUITests: XCTestCase {
         let state = app.staticTexts["pnvViewerState"]
         XCTAssertTrue(state.waitForExistence(timeout: 20), "A Khajistan TV row signed out must say what it needs")
         kjPause(4)
-        XCTAssertEqual(state.label, "Sign in to watch Khajistan Transmission.")
+        // In a Reel the line carries "  ·  Select to sign in" whenever no control is lit
+        // (PnvViewerView reelOverlay), which is the state right after Select. The exact compare
+        // this replaces predates that suffix. Both forms are the message.
+        XCTAssertTrue(state.label == "Sign in to watch Khajistan Transmission."
+                      || state.label == "Sign in to watch Khajistan Transmission.  \u{00B7}  Select to sign in",
+                      "a Khajistan TV row signed out must ask for sign-in, got: \(state.label)")
         kjScreenshot("pv-09-ktv-signed-out", app: app)
         XCUIRemote.shared.press(.select)
         // Sign-in opens on the phone panel (QR and code; 2026-10-27), or on email and password
@@ -500,6 +559,13 @@ final class PicsVidsUITests: XCTestCase {
     func testShelfLeftFromTheFirstStaysPut() {
         let app = launch()
         dismissNotice(app)
+        // Pictures only: a shuffled first tile can be a video, which opens a Reel, where Left does
+        // nothing and Right lights Save.
+        let pictures = app.buttons["pnvkind-image"]
+        XCTAssertTrue(pictures.waitForExistence(timeout: 60), "Pictures is offered")
+        XCTAssertTrue(kjFocus(pictures, app: app), "Pictures takes focus")
+        XCUIRemote.shared.press(.select)
+        kjPause(10)
         let tile = tiles(app).firstMatch
         XCTAssertTrue(tile.waitForExistence(timeout: 60), "The shelves must show tiles")
         XCTAssertTrue(kjFocus(tile, app: app), "a tile takes focus")

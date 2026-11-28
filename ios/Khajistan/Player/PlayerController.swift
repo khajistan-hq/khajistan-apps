@@ -80,12 +80,16 @@ final class PlayerController {
         }
     }
 
+    /// What the lock screen names under the channel when no song is: the place, or "Khajistan".
+    @ObservationIgnored private var nowPlayingSubtitle: String?
+
     /// Starts a signal. `seekTo` is where in the file to begin (seconds), for a transmission
     /// joined part-way through; a live stream passes nil. `isLive` is what the system's now-playing
     /// card says; a recording (a mix, a clip) passes false.
     /// `fadeIn` false starts at full volume: the 0.9 s ramp is the Receiver's channel change, and
     /// on a six-second reel it is a third of the clip spoken too quietly.
     func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool = true, fadeIn: Bool = true) {
+        nowPlayingSubtitle = subtitle
         tuned = Tuned(url: url, seekTo: seekTo, title: title, subtitle: subtitle, isLive: isLive, fadeIn: fadeIn)
         retunedAt = nil
         retunePending = false
@@ -353,8 +357,12 @@ final class PlayerController {
             guard !Task.isCancelled, gen == self.generation, self.state == .tuning else { return }
             let elapsed = (ContinuousClock.now - tuned.at) / .seconds(1)
             let seekTo = tuned.isLive ? tuned.seekTo.map { $0 + elapsed } : (position.isFinite && position > 0 ? position : tuned.seekTo)
+            // attach() resets the lock-screen line to the place; a retune is the same channel, so
+            // the song that was showing goes back (a live channel re-sends it only when it changes).
+            let line = Self.active === self ? MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtist] as? String : nil
             self.attach(url: tuned.url, seekTo: seekTo, title: tuned.title, subtitle: tuned.subtitle,
                         isLive: tuned.isLive, fadeIn: tuned.fadeIn)
+            if let line { self.showSong(line) }
             self.retunedAt = .now
             // The clock keeps the first tuning's start, so a later retune lands live too.
             self.tuned = tuned
@@ -399,6 +407,18 @@ final class PlayerController {
         }
     }
 
+
+    /// The song on air, under the channel name on the lock screen and in Control Centre;
+    /// "" puts the place back (owner, 2026-11-06: the song name everywhere a channel is named).
+    /// Safe to call every tick: it writes only when the line differs, which also puts the song
+    /// back after an `attach()` (a programme handover) reset the line to the place.
+    func showSong(_ song: String) {
+        guard Self.active === self, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        let line = song.isEmpty ? (nowPlayingSubtitle ?? "Khajistan") : song
+        guard info[MPMediaItemPropertyArtist] as? String != line else { return }
+        info[MPMediaItemPropertyArtist] = line
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
 
     private func updateNowPlayingRate(_ rate: Double) {
         guard Self.active === self, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }

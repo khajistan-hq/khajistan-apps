@@ -25,6 +25,11 @@ enum PnvImages { static func downsample(_ data: Data, maxPixel: Int) -> UIImage?
     func changeAccount() { accessGeneration += 1; Array(observers.values).forEach { $0() } }
     func validAccessToken() async throws -> String? { session?.accessToken }
 }
+enum Keychain {
+    nonisolated(unsafe) static var items: [String: Data] = [:]
+    static func read(_ account: String) -> Data? { items[account] }
+    static func write(_ data: Data, account: String) throws { items[account] = data }
+}
 enum Transmission {
     static func basicAuthorization(user: String, password: String) -> String {
         "Basic " + Data("\(user):\(password)".utf8).base64EncodedString()
@@ -210,6 +215,19 @@ enum SupabaseRoute {
         for _ in 0..<500 where !store.tabs.contains(where: { $0.id == "arabic" }) { try? await Task.sleep(for: .milliseconds(10)) }
         check(store.tabs.contains { $0.id == "arabic" }, "a new password after a refusal gets its late index")
         URLSession.suspend = false
+        // Kept pages are sealed on disk, bound to their page, and the plain files of earlier builds go.
+        let kept = "/storage/v1/object/sign/kept-p001.jpg"
+        RRPageDisk.write(scan, kept, since: RRPageDisk.current)
+        let onDisk = try? Data(contentsOf: RRPageDisk.file(kept))
+        check(onDisk != nil && onDisk?.range(of: scan) == nil, "a kept page is not readable bytes on disk")
+        check(RRPageDisk.read(kept) == scan, "a kept page reads back whole")
+        try? FileManager.default.copyItem(at: RRPageDisk.file(kept), to: RRPageDisk.file("/another-page"))
+        check(RRPageDisk.read("/another-page") == nil, "a kept page cannot stand in for another page")
+        let plain = RRPageDisk.folder.appendingPathComponent(String(repeating: "a", count: 64) + ".jpg")
+        try? scan.write(to: plain)
+        RRPageDisk.trim()
+        check(!FileManager.default.fileExists(atPath: plain.path) && RRPageDisk.read(kept) == scan,
+              "trim removes an earlier build's plain page and keeps the sealed ones")
         // Pages belong to the account they were allowed to.
         let issue = RRIssue(slug: "fixture-title", id: "one", label: "One", pages: 10, index: 0)
         auth.session = .init(accessToken: "token-a")

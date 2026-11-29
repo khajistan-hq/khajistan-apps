@@ -807,6 +807,8 @@ final class ReadingStore {
 /// Page images on the device, keyed by the page's storage path. Only bytes: whether a viewer may
 /// see a page is the server's answer every time, never the presence of a file here. Kept three
 /// days, so a re-cut page is fetched again, and trimmed to 400 MB, oldest first.
+/// Each file is sealed (AES-GCM) with a key that stays in this device's keychain, and bound to
+/// its page, so no scan is a readable JPEG on disk. No key, no cache: nothing is written plain.
 /// The shelf's own inputs as this device last read them (the catalogue pages, the rights held, the
 /// custodians, the module index), so the room opens at once without waiting on the network. A fresh
 /// copy is read behind the shelf when the kept one is older than `freshFor`: the catalogue is a
@@ -870,8 +872,16 @@ enum RRPageDisk {
 
     static func file(_ path: String) -> URL {
         let digest = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
-        return folder.appendingPathComponent(digest + ".jpg")
+        return folder.appendingPathComponent(digest + ".sealed")
     }
+
+    private static let key: SymmetricKey? = {
+        let account = "reading-room-page-key"
+        if let held = Keychain.read(account), held.count == 32 { return SymmetricKey(data: held) }
+        let made = SymmetricKey(size: .bits256)
+        guard (try? Keychain.write(made.withUnsafeBytes { Data($0) }, account: account)) != nil else { return nil }
+        return made
+    }()
 
     static func remove(_ path: String) { try? FileManager.default.removeItem(at: file(path)) }
 
@@ -894,18 +904,22 @@ enum RRPageDisk {
     static func read(_ path: String) -> Data? {
         let url = file(path)
         guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-              Date().timeIntervalSince(date) < life else { return nil }
-        return try? Data(contentsOf: url)
+              Date().timeIntervalSince(date) < life, let key,
+              let sealed = try? Data(contentsOf: url),
+              let box = try? AES.GCM.SealedBox(combined: sealed) else { return nil }
+        return try? AES.GCM.open(box, using: key, authenticating: Data(path.utf8))
     }
 
     static func write(_ data: Data, _ path: String, since started: Int) {
         lock.withLock {
-            guard started == epoch else { return }
-            RRPrivateFiles.write(data, to: file(path))
+            guard started == epoch, let key,
+                  let sealed = try? AES.GCM.seal(data, using: key, authenticating: Data(path.utf8)).combined else { return }
+            RRPrivateFiles.write(sealed, to: file(path))
         }
     }
 
-    /// Drops what is past its days, then the oldest until the folder fits the budget.
+    /// Drops what is past its days, then the oldest until the folder fits the budget. A file that
+    /// is not sealed (the plain JPEGs of earlier builds) goes first.
     static func trim() {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? [])
@@ -916,6 +930,7 @@ enum RRPageDisk {
             .sorted { $0.1 > $1.1 }
         var total = 0
         for (url, date, size) in files {
+            if url.pathExtension != "sealed" { try? FileManager.default.removeItem(at: url); continue }
             total += size
             if Date().timeIntervalSince(date) >= life || total > budget { try? FileManager.default.removeItem(at: url) }
         }

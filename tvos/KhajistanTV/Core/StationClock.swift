@@ -706,9 +706,24 @@ enum StationClock {
 
     /// The programme on air on a channel at a moment, by its Now name, from the months held: the
     /// month that holds the moment, so after midnight on the 1st it is the second file.
+    /// Nil when no month held reaches the moment.
     static func nowName(_ months: [Programming], channel number: Int, at date: Date) -> String? {
-        guard let p = months.first(where: { monthEnd($0).map { date < $0 } ?? false }) else { return nil }
+        guard let p = holding(months, date) else { return nil }
         return onAir(p, channel: number, at: date)?.nowName
+    }
+
+    /// The month held that holds a moment; nil past the end of the last one.
+    private static func holding(_ months: [Programming], _ date: Date) -> Programming? {
+        months.first { monthEnd($0).map { date < $0 } ?? false }
+    }
+
+    /// `onAir` from the months held: the month that holds the moment. Past the end of the last
+    /// month held it reads that last month, which still answers for a programme that began on its
+    /// last evening and runs past midnight (23:00 on 30 November to 01:00, December not loaded):
+    /// the grid draws that cell, so its facts line must have a programme to read.
+    static func onAir(_ months: [Programming], channel number: Int, at date: Date) -> OnAir? {
+        guard let p = holding(months, date) ?? months.last else { return nil }
+        return onAir(p, channel: number, at: date)
     }
 
     /// The station month the guide needs fetched, "yyyy-MM", when it reads to `until` past the month

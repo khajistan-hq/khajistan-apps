@@ -2352,9 +2352,37 @@ func guideOnAirReadsTheMonthThatHoldsTheMoment() throws {
     try expectEqual(StationClock.onAir([nov, dec], channel: 1, at: past)?.programme?.kind_line, "Film \u{00B7} December")
     try expectEqual(StationClock.onAir([nov, dec], channel: 1, at: before)?.programme?.kind_line, "Film \u{00B7} November")
     // The month held alone, as the kind line read it before: nothing past its end.
-    try expect(StationClock.onAir(nov, channel: 1, at: past)?.programme?.kind_line != "Film \u{00B7} December")
-    try expect(StationClock.onAir([nov], channel: 1, at: past) == nil, "a month not held is not read as another month")
+    try expectEqual(StationClock.onAir(nov, channel: 1, at: past), nil)
+    try expectEqual(StationClock.onAir([nov], channel: 1, at: past), nil, "November's film ended at 02:00 on the 30th: nothing of it is on")
     try expect(StationClock.onAir([nov, dec], channel: 9, at: past) == nil, "a channel the schedule lacks")
+    try expect(StationClock.onAir([], channel: 1, at: past) == nil, "no month held")
+}
+
+/// A programme that starts on the month's last evening and runs past midnight keeps its kind line
+/// when the next month is not held (PR 158 review, round 1): the grid draws the cell from November,
+/// so the line reads November too. With December held, the same moment reads December.
+func guideOnAirKeepsAProgrammeCarriedPastTheLastMonthHeld() throws {
+    func month(_ day: String, start: Int, kind: String) throws -> Programming {
+        try decode(Programming.self, """
+        {"_meta":{"channels":[{"id":"c","number":1,"name":"Channel 1 · Test"}]},
+         "shows":{"s1":{"slug":"s1","name":"Show One"}},
+         "programme_order":["L"],
+         "programmes":{"L":{"id":"L","title":"l","display_title":"Long","seconds":7200,"kind_line":"\(kind)"}},
+         "days":[{"date":"\(day)","channels":{"c":[
+           {"start":"\(start / 60):00","start_minute":\(start),"minutes":120,"show":"s1","programmes":[0]}]}}]}
+        """)
+    }
+    // 23:00 on 30 November to 01:00 on 1 December; the guide is read at 00:30.
+    let nov = try month("2026-11-30", start: 1380, kind: "Film \u{00B7} carried")
+    let dec = try month("2026-12-01", start: 0, kind: "Film \u{00B7} December")
+    let at = pkt(2026, 12, 1, 0, 30)
+    try expectEqual(StationClock.onAir([nov], channel: 1, at: at)?.programme?.kind_line, "Film \u{00B7} carried")
+    try expectEqual(StationClock.onAir([nov], channel: 1, at: at)?.into, 5400)
+    try expectEqual(StationClock.onAir([nov, dec], channel: 1, at: at)?.programme?.kind_line, "Film \u{00B7} December")
+    // The carried film is over at 01:00: nothing to read after it.
+    try expectEqual(StationClock.onAir([nov], channel: 1, at: pkt(2026, 12, 1, 1, 30)), nil)
+    // The Now name keeps its own rule: nil past the months held.
+    try expectEqual(StationClock.nowName([nov], channel: 1, at: at), nil)
 }
 
 /// The programme on air by its Now name, from the month that holds the moment: after midnight on
@@ -6721,6 +6749,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Guide timeline: off air at the end of the months held", guideTimelineOffAirAtTheEndOfTheMonthsHeld),
     ("Guide timeline: dark across the month's end says when it is back", guideTimelineDarkAcrossTheMonthsEnd),
     ("Guide: the kind line reads the month that holds the cell", guideOnAirReadsTheMonthThatHoldsTheMoment),
+    ("Guide: a programme carried past the last month held keeps its kind line", guideOnAirKeepsAProgrammeCarriedPastTheLastMonthHeld),
     ("Guide: the programme on now, across the month", guideNowNameAcrossTheMonth),
     ("Guide timeline: every day of a real month", guideTimelineRealMonth),
     ("Guide timeline: across the month's end", guideTimelineAcrossTheMonth),

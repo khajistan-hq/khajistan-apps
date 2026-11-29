@@ -180,7 +180,8 @@ struct PageThumb: View {
         Color.clear
             .overlay { if let image, !curtained { Image(uiImage: image).resizable().aspectRatio(contentMode: .fit) } }
             .accessibilityHidden(true)
-            .task(id: "\(stored)|\(curtained)") {
+            .onChange(of: model.auth.accessGeneration) { _, _ in image = nil }
+            .task(id: "\(stored)|\(curtained)|\(model.auth.accessGeneration)") {
                 image = curtained ? nil : await model.reading.thumbnail(issue, stored: stored)
             }
     }

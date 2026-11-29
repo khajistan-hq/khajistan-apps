@@ -30,6 +30,12 @@ enum Keychain {
         return found as? Data
     }
 
+    /// The keychain answered that nothing is stored under the account. False when it would not
+    /// answer at all (locked, interrupted), which `read` cannot tell from an empty account.
+    static func isMissing(_ account: String) -> Bool {
+        SecItemCopyMatching(identity(account) as CFDictionary, nil) == errSecItemNotFound
+    }
+
     /// Replaces whatever is stored under the account. An existing item is updated in place, in one
     /// call, so a failed write leaves the previous value rather than an empty account. (After a
     /// refresh the previous value carries a refresh token the server has already retired, so that

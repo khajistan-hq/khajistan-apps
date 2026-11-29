@@ -32,6 +32,8 @@ struct ReadingReaderScreen: View {
     /// The page being read; on a spread, the first of the two in reading order.
     @State private var position = 1
     @State private var shown: UIImage?
+    /// When the server's answer for a page on screen runs out (the earlier of a spread's two).
+    @State private var shownUntil: Date?
     /// The facing page on a spread, once the server has allowed it.
     @State private var companion: UIImage?
     /// The facing page could not join the spread (refused, curtained): the next turn goes to it.
@@ -118,6 +120,25 @@ struct ReadingReaderScreen: View {
         .statusBarHidden(!chromeShown)
         .persistentSystemOverlays(chromeShown ? .automatic : .hidden)
         .task { await open(at: startPage) }
+        // A page belongs to the account it was allowed to, for as long as the server's answer
+        // lasts: on sign-in, sign-out or the answer running out it is taken down and asked for again.
+        .onChange(of: model.auth.accessGeneration) { _, _ in
+            blockedFrom = nil
+            show(position, alone: single)
+        }
+        .task(id: shownUntil) {
+            guard let until = shownUntil else { return }
+            try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+            // The page, its zoom and its place stay up while the server is asked again. Only a
+            // refusal takes it down; with no answer it is asked again every half minute.
+            while !Task.isCancelled {
+                let allowed = await renewShown()
+                guard !Task.isCancelled else { return }
+                if allowed == true { shownUntil = shownDeadline() ?? Date().addingTimeInterval(60); return }
+                if allowed == false { show(position, alone: single); return }
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
         .onDisappear {
             loadTask?.cancel()
             companionTask?.cancel()
@@ -513,6 +534,7 @@ struct ReadingReaderScreen: View {
     /// spread on its own, so its refusal or curtain is what is read.
     private func show(_ target: Int, alone: Bool = false) {
         loadTask?.cancel()
+        shownUntil = nil
         companionTask?.cancel()
         let clamped = min(max(1, target), pages)
         position = alone ? clamped : spreadStart(clamped)
@@ -532,6 +554,7 @@ struct ReadingReaderScreen: View {
         // old page, so a number is never shown over the page before it.
         if let held = store.heldPage(issue, stored: stored) {
             shown = held
+            shownUntil = store.pageDeadline(issue, stored: stored)
             phase = .page
             remember(at)
             prefetchAround(at)
@@ -540,12 +563,14 @@ struct ReadingReaderScreen: View {
         }
         shown = nil
         phase = .loading
+        let access = model.auth.accessGeneration
         loadTask = Task {
             let result = await store.page(issue, stored: stored)
-            guard !Task.isCancelled, position == at else { return }
+            guard !Task.isCancelled, position == at, access == model.auth.accessGeneration else { return }
             switch result {
             case .image(let image):
                 shown = image
+                shownUntil = store.pageDeadline(issue, stored: stored)
                 phase = .page
                 if let blocked = blockedFrom, at >= blocked { blockedFrom = nil }
                 remember(at)
@@ -561,6 +586,27 @@ struct ReadingReaderScreen: View {
         }
     }
 
+    private func earlier(_ a: Date?, _ b: Date?) -> Date? { [a, b].compactMap { $0 }.min() }
+
+    /// The pages on screen: one, or the two of a spread.
+    private var shownStored: [Int] {
+        (companion == nil ? [position] : [position, position + 1]).map { RRPageMap.stored($0, map: map) }
+    }
+
+    /// A refusal of either page of a spread counts; so does a page that got no answer.
+    private func renewShown() async -> Bool? {
+        var all: Bool? = true
+        for stored in shownStored {
+            guard let allowed = await store.renew(issue, stored: stored) else { all = nil; continue }
+            if !allowed { return false }
+        }
+        return all
+    }
+
+    private func shownDeadline() -> Date? {
+        shownStored.map { store.pageDeadline(issue, stored: $0) }.reduce(nil, earlier)
+    }
+
     /// The facing page of a spread. Asked of the page server as any page is, and never past a
     /// gate already met or behind a curtain: a page that will not join is read on its own instead.
     private func showCompanion(of at: Int) {
@@ -573,14 +619,17 @@ struct ReadingReaderScreen: View {
         let stored = RRPageMap.stored(facing, map: map)
         if let held = store.heldPage(issue, stored: stored) {
             companion = held
+            shownUntil = earlier(shownUntil, store.pageDeadline(issue, stored: stored))
             return
         }
+        let access = model.auth.accessGeneration
         companionTask = Task {
             let result = await store.page(issue, stored: stored)
-            guard !Task.isCancelled, position == at else { return }
+            guard !Task.isCancelled, position == at, access == model.auth.accessGeneration else { return }
             switch result {
             case .image(let image):
                 companion = image
+                shownUntil = earlier(shownUntil, store.pageDeadline(issue, stored: stored))
             case .outcome(let outcome):
                 companionRefused = true
                 if outcome == .members || outcome == .signIn || outcome == .closed {

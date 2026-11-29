@@ -88,6 +88,11 @@ func downloadsComeOnlyFromTheArchivesHosts() throws {
         try expect(!ArchiveURL.allowsDownload(URL(string: value)))
     }
     try expect(!ArchiveURL.allowsDownload(nil))
+    // A film is a stream on the film host, asked of vod-token: neither is ever saved as a file.
+    for value in ["https://customer-x.cloudflarestream.com/token/downloads/default.mp4",
+                  "https://videodelivery.net/token/manifest/video.m3u8", "https://\(SupabaseRoute.host)/functions/v1/vod-token"] {
+        try expect(!ArchiveURL.allowsDownload(URL(string: value)))
+    }
     // A buyer's file is a signed URL into the archive's own Storage; nothing else on that host.
     let storage = "https://\(SupabaseRoute.host)/storage/v1/object"
     try expect(ArchiveURL.allowsDownload(URL(string: "\(storage)/sign/digital/a.pdf?token=t")))

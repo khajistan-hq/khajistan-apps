@@ -47,8 +47,9 @@ final class VisualizerPlayer {
         // A devotional programme never keeps an After Hours picture, not even while Nature loads (and the other
         // way round): a change of kind clears the picture at once. Only a sign-in change keeps it up.
         if ready, shownReverent != reverent { stop() }
-        // Pieces that could not open just now. They are skipped until one plays, and are never written to the
-        // stored bag: a signed-out viewer or a short outage must not use up every piece's turn.
+        // Pieces tried since one last played (Visualizer.passed). They are skipped while another piece is left
+        // to try. One that could not open just now is never written to the stored bag: a signed-out viewer
+        // or a short outage must not use up every piece's turn.
         var passed: [String] = []
         while !Task.isCancelled, gen == generation {
             // A failed step is tried again in a minute rather than waiting for a mode change.

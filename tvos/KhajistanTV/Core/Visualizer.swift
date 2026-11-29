@@ -104,11 +104,10 @@ enum Visualizer {
     static let seenKey = "kj-visualizer-seen"
     /// Nature (religious channels) keeps its own bag, so a Nature draw does not reset the other one.
     static func seenKey(reverent: Bool) -> String { reverent ? seenKey + "-nature" : seenKey }
-    /// `passed` are the pieces that could not open just now (VisualizerPlayer.run). None is drawn while
-    /// another piece can play, at a refill too: with two pieces, one refused every time, the other is
-    /// the one drawn. They are not in the bag returned, so they keep their turn. When every piece has
-    /// been passed the list rules nothing out, and one of them is tried again; the player does not let
-    /// the list get there (`passed(after:)`).
+    /// `passed` are the pieces tried since a piece last played, none of which played (`passed(after:)`).
+    /// None is drawn while another piece is left to try, at a refill too: with two pieces, one refused
+    /// every time, the other is the one drawn. A list that names every piece rules nothing out (one
+    /// piece only).
     static func draw(_ rows: [VisualizerPiece], reverent: Bool, seen: [String], passed: [String] = [], roll: Double, startRoll: Double)
         -> (piece: VisualizerPiece, offset: TimeInterval, play: TimeInterval, seen: [String])? {
         // Owner, 2026-11-26: every piece on a sound channel, only Nature on a religious one.
@@ -138,23 +137,24 @@ enum Visualizer {
         outcome.countsAsSeen ? drawn : stored
     }
 
-    /// The `passed` list after a try, as VisualizerPlayer.run keeps it. A piece that played clears it. A
-    /// try that failed for now adds its piece, and when that leaves every suited piece in the list the
-    /// list is cleared: `draw` would otherwise keep the stored bag out and draw the same refused piece
-    /// every time, past a piece that failed once and works again (PR 156 review, round 2).
-    /// A broken file is spent, not passed, but it clears the list the same way when every other
-    /// suited piece is in it: otherwise `draw` keeps those out and draws the broken one every time
-    /// (PR 156 review, round 3).
+    /// The `passed` list after a try, as VisualizerPlayer.run keeps it: the pieces tried since a piece last
+    /// played. `draw` takes none of them while another piece is left, so a piece that failed is never the
+    /// next one drawn. A piece that played empties the list. A try that failed, for now or for good (a
+    /// broken file is spent in the bag as well), adds its piece; when that names every suited piece, each
+    /// has had a try and the list starts again with this piece alone.
+    /// No arrangement of failures keeps a piece out for good (PR 156 review, rounds 2 to 4, found three
+    /// under the earlier rules). In a row of failed tries no piece is tried again before every other
+    /// piece has been, and the list starts again without the pieces that waited. A piece that plays
+    /// empties the list, and the bag lets each piece play once a round. The core tests run every
+    /// arrangement of up to four pieces (`visualizerNoArrangementShutsAPieceOut`).
     static func passed(after outcome: VisualizerOutcome, piece: String, passed: [String], rows: [VisualizerPiece], reverent: Bool) -> [String] {
-        let suited = rows.filter { !reverent || $0.reverent == true }
         switch outcome {
         case .shown: return []
         case .superseded: return passed
-        case .broken:
-            return suited.allSatisfy { $0.id == piece || passed.contains($0.id) } ? [] : passed
-        case .notNow:
-            let next = passed.contains(piece) ? passed : passed + [piece]
-            return suited.allSatisfy { next.contains($0.id) } ? [] : next
+        case .broken, .notNow:
+            let tried = passed.contains(piece) ? passed : passed + [piece]
+            let suited = rows.filter { !reverent || $0.reverent == true }
+            return suited.allSatisfy { tried.contains($0.id) } ? [piece] : tried
         }
     }
 

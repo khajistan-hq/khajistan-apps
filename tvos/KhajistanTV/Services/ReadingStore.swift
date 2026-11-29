@@ -96,7 +96,17 @@ final class ReadingStore {
         pages.totalCostLimit = 200 * 1024 * 1024
         // Initialize before views observe the revision: first start must not restart its own task.
         _ = loadContext.update(authorization)
+        _ = auth.observeAccess { [weak self] in self?.dropViewerPages() }
         Task.detached(priority: .background) { RRPageDisk.trim() }
+    }
+
+    /// Sign-in, sign-out or another account: nothing the server allowed the last viewer is kept.
+    /// Work already on its way is refused when it lands, by the `accessGeneration` checks below.
+    private func dropViewerPages() {
+        inflight.values.forEach { $0.cancel() }
+        inflight.removeAll()
+        answers.removeAll(); thumbAnswers.removeAll()
+        pages.removeAllObjects(); thumbs.removeAllObjects()
     }
 
     /// The preview gate's header when a password is held and the origin is the site.
@@ -630,15 +640,23 @@ final class ReadingStore {
     /// is held for eight minutes (the website's own reuse window), and only a page it allowed is
     /// shown. The image bytes come from the device's cache where they are already held.
     func page(_ issue: RRIssue, stored: Int, priority: TaskPriority = .userInitiated) async -> RRPageResult {
+        let access = auth.accessGeneration
         let token = try? await auth.validAccessToken()
+        guard access == auth.accessGeneration else { return .outcome(.unavailable) }
         let path = endpoint(issue, page: stored)
         let key = Self.pageKey(path, token: token)
-        if let running = inflight[key] { return await running.value }
-        let task = Task { await self.load(path: path, key: key, token: token, priority: priority) }
+        let task = inflight[key] ?? Task { await self.load(path: path, key: key, token: token, access: access, priority: priority) }
         inflight[key] = task
         let result = await task.value
+        // A page asked for by one account is never handed to the next one.
+        guard access == auth.accessGeneration else { return .outcome(.unavailable) }
         inflight[key] = nil
         return result
+    }
+
+    /// When the server's answer for a page on screen runs out; the reader asks again then.
+    func pageDeadline(_ issue: RRIssue, stored: Int) -> Date? {
+        answers[Self.pageKey(endpoint(issue, page: stored), token: auth.session?.accessToken)]?.until
     }
 
     /// The page at once, when it was allowed to this viewer within the answer's lifetime and its
@@ -657,8 +675,9 @@ final class ReadingStore {
         let wanted = stored.map { endpoint(issue, page: $0) }
             .filter { answers[Self.pageKey($0, token: token)].map { $0.until <= now } ?? true }
         guard !wanted.isEmpty else { return }
+        let access = auth.accessGeneration
         guard let (data, response) = try? await SupabaseRoute.data(for: RRAPI.batchRequest(paths: wanted, size: "full", accessToken: token), session: urlSession),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+              (response as? HTTPURLResponse)?.statusCode == 200, access == auth.accessGeneration else { return }
         let answered = Date()
         for (path, answer) in RRPageAnswer.parseBatch(data) {
             guard let life = answer.reuseFor else { continue }
@@ -678,9 +697,10 @@ final class ReadingStore {
         let now = Date()
         let wanted = stored.map { endpoint(issue, page: $0) }
             .filter { thumbAnswers[Self.pageKey($0, token: token)].map { $0.until <= now } ?? true }
+        let access = auth.accessGeneration
         for chunk in stride(from: 0, to: wanted.count, by: RRAPI.batchLimit).map({ Array(wanted[$0..<min($0 + RRAPI.batchLimit, wanted.count)]) }) {
             guard let (data, response) = try? await SupabaseRoute.data(for: RRAPI.batchRequest(paths: chunk, size: "sm", accessToken: token), session: urlSession),
-                  (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+                  (response as? HTTPURLResponse)?.statusCode == 200, access == auth.accessGeneration else { return }
             let answered = Date()
             for (path, answer) in RRPageAnswer.parseBatch(data) {
                 guard let life = answer.reuseFor else { continue }
@@ -692,6 +712,7 @@ final class ReadingStore {
     /// A page at the small size, if the server allowed it to this viewer; nil otherwise. A missing
     /// or expired answer is asked for once, for this page alone.
     func thumbnail(_ issue: RRIssue, stored: Int) async -> UIImage? {
+        let access = auth.accessGeneration
         let token = try? await auth.validAccessToken()
         let key = Self.pageKey(endpoint(issue, page: stored), token: token)
         if let held = thumbs.object(forKey: key as NSString) { return held }
@@ -710,6 +731,7 @@ final class ReadingStore {
             RRPageDisk.write(data, path, since: epoch)
             return image
         }.value
+        guard access == auth.accessGeneration else { return nil }
         if let image { thumbs.setObject(image, forKey: key as NSString) }
         return image
     }
@@ -725,7 +747,7 @@ final class ReadingStore {
         path + "|" + (token.map { String($0.suffix(24)) } ?? "anon")
     }
 
-    private func load(path: String, key: String, token: String?, priority: TaskPriority) async -> RRPageResult {
+    private func load(path: String, key: String, token: String?, access: Int, priority: TaskPriority) async -> RRPageResult {
         var answer: RRPageAnswer?
         if let held = answers[key], held.until > Date() { answer = held.answer }
         if answer == nil {
@@ -734,6 +756,7 @@ final class ReadingStore {
                 pad4.insert(twin.slug)
                 answer = retry
             }
+            guard access == auth.accessGeneration else { return .outcome(.unavailable) }
             if let answer, let life = answer.reuseFor {
                 answers[key] = (answer, Date().addingTimeInterval(life))
             }
@@ -747,6 +770,7 @@ final class ReadingStore {
                 answers[key] = nil
                 return .outcome(.unavailable)
             }
+            guard access == auth.accessGeneration else { return .outcome(.unavailable) }
             pages.setObject(image, forKey: key as NSString, cost: Int(image.size.width * image.size.height * image.scale * image.scale * 4))
             return .image(image)
         case let other:

@@ -12,12 +12,18 @@ final class UIImage: NSObject, @unchecked Sendable {
     var size: CGSize { .zero }
     var scale: CGFloat { 1 }
 }
-enum PnvImages { static func downsample(_ data: Data, maxPixel: Int) -> UIImage? { nil } }
+enum PnvImages { static func downsample(_ data: Data, maxPixel: Int) -> UIImage? { data.isEmpty ? nil : UIImage() } }
 @MainActor final class AuthStore {
     struct Session { let accessToken: String }
     var previewPassword: String?
     var session: Session?
-    func validAccessToken() async throws -> String? { nil }
+    var accessGeneration = 0
+    private var observers: [UUID: @MainActor () -> Void] = [:]
+    func observeAccess(_ observer: @escaping @MainActor () -> Void) -> UUID {
+        let id = UUID(); observers[id] = observer; return id
+    }
+    func changeAccount() { accessGeneration += 1; Array(observers.values).forEach { $0() } }
+    func validAccessToken() async throws -> String? { session?.accessToken }
 }
 enum Transmission {
     static func basicAuthorization(user: String, password: String) -> String {
@@ -45,7 +51,8 @@ enum SupabaseRoute {
     init(configuration: URLSessionConfiguration) {}
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         Self.requests.append(request)
-        guard request.url?.path.hasSuffix("rr-modules.json") == true else {
+        if request.url?.path.hasPrefix("/storage/") == true { return Self.reply(request) }
+        guard request.url?.path.hasSuffix("rr-modules.json") == true || request.url?.path == Self.pageServer else {
             throw URLError(.unsupportedURL) // A warm catalogue must not be downloaded again.
         }
         if Self.suspend {
@@ -53,8 +60,16 @@ enum SupabaseRoute {
         }
         return Self.reply(request, status: Self.status)
     }
+    static let pageServer = "/functions/v1/reading-room-page"
     static func reply(_ request: URLRequest, status: Int = 200) -> (Data, URLResponse) {
-        (status == 200 ? Harness.modules : Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        var body = status == 200 ? Harness.modules : Data()
+        if request.url?.path.hasPrefix("/storage/") == true { body = Harness.scan }
+        if request.url?.path == pageServer {
+            // The page server allows the page: a signed address on the project's own host.
+            let asked = ((try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any])?["path"] as? String ?? ""
+            body = try! JSONSerialization.data(withJSONObject: ["url": "https://\(SupabaseRoute.host)/storage/v1/object/sign/\(asked)", "ttl": 600])
+        }
+        return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
     static func timeOutFirst() {
         pending.removeFirst().1.resume(throwing: URLError(.timedOut))
@@ -67,6 +82,7 @@ enum SupabaseRoute {
 
 @main struct Harness {
     static let feed = Data(#"[{"collection_slug":"fixture-title","collection_title":"Fixture title","collection_region":"indus","issues":[{"id":"one","label":"One","pages":10}]}]"#.utf8)
+    static let scan = Data("private scan bytes that must never be a readable file".utf8)
     static let modules = Data(#"{"modules":[{"key":"arabic","name":"Arabic"}],"shelves":[{"key":"books","name":"Books"}],"assign":{"fixture-title":{"module":"arabic","shelf":"books"}}}"#.utf8)
     @MainActor static func check(_ yes: Bool, _ message: String) {
         guard yes else { print("FAIL \(message)"); exit(1) }
@@ -193,6 +209,25 @@ enum SupabaseRoute {
         URLSession.resumeFirst()
         for _ in 0..<500 where !store.tabs.contains(where: { $0.id == "arabic" }) { try? await Task.sleep(for: .milliseconds(10)) }
         check(store.tabs.contains { $0.id == "arabic" }, "a new password after a refusal gets its late index")
+        URLSession.suspend = false
+        // Pages belong to the account they were allowed to.
+        let issue = RRIssue(slug: "fixture-title", id: "one", label: "One", pages: 10, index: 0)
+        auth.session = .init(accessToken: "token-a")
+        var loaded = false
+        if case .image = await store.page(issue, stored: 1) { loaded = true }
+        check(loaded && store.heldPage(issue, stored: 1) != nil && store.pageDeadline(issue, stored: 1) != nil,
+              "an allowed page loads and is held until the server's answer runs out")
+        auth.changeAccount() // The token is left as it was: the account change alone must drop the page.
+        check(store.heldPage(issue, stored: 1) == nil, "a page loaded for one account is not held for the next")
+        URLSession.suspend = true
+        let late = Task { await store.page(issue, stored: 2) }
+        await awaitPending()
+        auth.changeAccount()
+        URLSession.resumeFirst()
+        var handedOver = false
+        if case .image = await late.value { handedOver = true }
+        check(!handedOver && store.heldPage(issue, stored: 2) == nil,
+              "a page asked for by one account is not handed to or held for the next")
         URLSession.suspend = false
         #endif
     }

@@ -6590,13 +6590,29 @@ func visualizerBagKeepsAPieceThatFailedForNow() throws {
     try expectEqual(drawn, Array(repeating: ["p2", "p1"], count: 6).flatMap { $0 }, "a piece that failed once was not tried again")
     try expectEqual(shown, Array(repeating: "p1", count: 5))
     try expectEqual(bag, ["p1"])
+    // p1's file is broken every time and p2 times out once, then works (PR 156 review, round 3).
+    // p2 must come back; before, the list stayed ["p2"] and only the broken p1 was drawn.
+    bag = ["p1"]; skipped = []; drawn = []; shown = []
+    var p2Tries = 0
+    for k in 0..<12 {
+        let pick = try require(Visualizer.draw(two, reverent: false, seen: bag, passed: skipped, roll: Double(k % 4) / 4, startRoll: 0))
+        var outcome = VisualizerOutcome.broken
+        if pick.piece.id == "p2" { p2Tries += 1; outcome = p2Tries > 1 ? .shown : .notNow }
+        bag = Visualizer.bag(after: outcome, stored: bag, drawn: pick.seen)
+        skipped = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: skipped, rows: two, reverent: false)
+        drawn.append(pick.piece.id)
+        if outcome == .shown { shown.append(pick.piece.id) }
+    }
+    try expectEqual(drawn, Array(repeating: ["p2", "p1"], count: 6).flatMap { $0 }, "a piece that failed once was shut out by a broken one")
+    try expectEqual(shown, Array(repeating: "p2", count: 5))
     // The list itself: cleared when a failed try fills it or a piece plays, kept otherwise.
     try expectEqual(Visualizer.passed(after: .notNow, piece: "p2", passed: [], rows: two, reverent: false), ["p2"])
     try expectEqual(Visualizer.passed(after: .notNow, piece: "p2", passed: ["p2"], rows: two, reverent: false), ["p2"])
     try expectEqual(Visualizer.passed(after: .notNow, piece: "p1", passed: ["p2"], rows: two, reverent: false), [])
     try expectEqual(Visualizer.passed(after: .notNow, piece: "p3", passed: ["p2"], rows: rows, reverent: false), ["p2", "p3"])
     try expectEqual(Visualizer.passed(after: .shown, piece: "p1", passed: ["p2"], rows: two, reverent: false), [])
-    try expectEqual(Visualizer.passed(after: .broken, piece: "p1", passed: ["p2"], rows: two, reverent: false), ["p2"])
+    try expectEqual(Visualizer.passed(after: .broken, piece: "p1", passed: ["p2"], rows: two, reverent: false), [])
+    try expectEqual(Visualizer.passed(after: .broken, piece: "p1", passed: ["p2"], rows: Array(rows.prefix(3)), reverent: false), ["p2"])
     try expectEqual(Visualizer.passed(after: .superseded, piece: "p1", passed: ["p2"], rows: two, reverent: false), ["p2"])
     // A religious channel counts only its own pieces: one Nature piece refused fills the list.
     let mixed = two + [VisualizerPiece(id: "n", title: nil, category: nil, seconds: 1800, play_url: "u", reverent: true)]

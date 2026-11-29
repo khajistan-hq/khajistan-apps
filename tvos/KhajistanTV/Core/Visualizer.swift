@@ -142,13 +142,18 @@ enum Visualizer {
     /// try that failed for now adds its piece, and when that leaves every suited piece in the list the
     /// list is cleared: `draw` would otherwise keep the stored bag out and draw the same refused piece
     /// every time, past a piece that failed once and works again (PR 156 review, round 2).
+    /// A broken file is spent, not passed, but it clears the list the same way when every other
+    /// suited piece is in it: otherwise `draw` keeps those out and draws the broken one every time
+    /// (PR 156 review, round 3).
     static func passed(after outcome: VisualizerOutcome, piece: String, passed: [String], rows: [VisualizerPiece], reverent: Bool) -> [String] {
+        let suited = rows.filter { !reverent || $0.reverent == true }
         switch outcome {
         case .shown: return []
-        case .broken, .superseded: return passed
+        case .superseded: return passed
+        case .broken:
+            return suited.allSatisfy { $0.id == piece || passed.contains($0.id) } ? [] : passed
         case .notNow:
             let next = passed.contains(piece) ? passed : passed + [piece]
-            let suited = rows.filter { !reverent || $0.reverent == true }
             return suited.allSatisfy { next.contains($0.id) } ? [] : next
         }
     }

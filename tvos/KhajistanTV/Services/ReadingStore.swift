@@ -667,7 +667,12 @@ final class ReadingStore {
     /// (the network, a fault, another account by now), so the page stays and the reader asks later.
     func renew(_ issue: RRIssue, stored: Int) async -> Bool? {
         let access = auth.accessGeneration
-        let token = try? await auth.validAccessToken()
+        var token: String?
+        do { token = try await auth.validAccessToken() } catch {
+            // A token that could not be refreshed is no answer: asked without it, the server
+            // would refuse a page this viewer may read. Only a viewer with no session asks so.
+            if auth.session != nil { return nil }
+        }
         let path = endpoint(issue, page: stored)
         guard let answer = await sign(path, token: token), access == auth.accessGeneration else { return nil }
         let outcome = RRPageOutcome.decide(answer)

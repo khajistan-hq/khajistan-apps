@@ -25,9 +25,12 @@ enum PnvImages { static func downsample(_ data: Data, maxPixel: Int) -> UIImage?
     func changeAccount() { accessGeneration += 1; Array(observers.values).forEach { $0() } }
     /// Holds each token request until released, so an account can change while one is asked for.
     var holdTokens = false
+    /// The token could not be refreshed (a timeout, a server fault); the session is still held.
+    var tokenFails = false
     var waiting: [CheckedContinuation<Void, Never>] = []
     func validAccessToken() async throws -> String? {
         if holdTokens { await withCheckedContinuation { waiting.append($0) } }
+        if tokenFails { throw URLError(.timedOut) }
         return session?.accessToken
     }
     func releaseTokens() { waiting.forEach { $0.resume() }; waiting = [] }
@@ -95,12 +98,12 @@ enum SupabaseRoute {
         if request.url?.path.hasPrefix("/storage/") == true { body = Harness.scan }
         if request.url?.path == pageServer {
             // The page server allows the page: a signed address on the project's own host.
-            // A status other than 200 is the pass gate.
+            // 401 is the pass gate; any other status but 200 is a fault with nothing to read.
             let asked = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
             func allowed(_ path: String) -> [String: Any] {
                 ["status": 200, "url": "https://\(SupabaseRoute.host)/storage/v1/object/sign/\(path)", "ttl": 600]
             }
-            var answer: [String: Any] = status == 200 ? allowed(asked["path"] as? String ?? "") : ["gated": true]
+            var answer: [String: Any] = status == 200 ? allowed(asked["path"] as? String ?? "") : (status == 401 ? ["gated": true] : [:])
             if let paths = asked["paths"] as? [String] {
                 answer = ["results": Dictionary(uniqueKeysWithValues: paths.map { ($0, allowed($0)) })]
             }
@@ -268,6 +271,10 @@ enum SupabaseRoute {
         RRPageDisk.trim()
         check(!FileManager.default.fileExists(atPath: plain.path) && RRPageDisk.read(kept) == scan,
               "trim removes an earlier build's plain page and keeps the sealed ones")
+        let before = RRPageDisk.current
+        RRPageDisk.purge()
+        RRPageDisk.write(scan, kept, since: before)
+        check(RRPageDisk.read(kept) == nil, "a download begun before a purge is not written after it")
         // Pages belong to the account they were allowed to. The token is left as it was all the
         // way down, so only the account change itself can be what drops or refuses anything.
         let issue = RRIssue(slug: "fixture-title", id: "one", label: "One", pages: 40, index: 0)
@@ -378,6 +385,19 @@ enum SupabaseRoute {
         URLSession.timeOutFirst()
         let offlineResult = await offline.value
         check(offlineResult == nil && store.heldPage(issue, stored: 30) != nil, "no answer from the network keeps the page")
+        let faulty = Task { await store.renew(issue, stored: 30) }
+        await awaitPending()
+        URLSession.resumeFirst(status: 500)
+        let faultyResult = await faulty.value
+        check(faultyResult == nil && store.heldPage(issue, stored: 30) != nil, "a fault on the page server keeps the page")
+        URLSession.suspend = false
+        auth.tokenFails = true
+        let unsigned = URLSession.sent("sign")
+        let stale = await store.renew(issue, stored: 30)
+        auth.tokenFails = false
+        check(stale == nil && URLSession.sent("sign") == unsigned && store.heldPage(issue, stored: 30) != nil,
+              "a token that could not be refreshed keeps the page and asks nothing as a stranger")
+        URLSession.suspend = true
         let other = Task { await store.renew(issue, stored: 31) }
         await awaitPending()
         auth.changeAccount()

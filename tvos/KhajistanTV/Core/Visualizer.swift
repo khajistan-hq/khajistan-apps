@@ -104,18 +104,24 @@ enum Visualizer {
     static let seenKey = "kj-visualizer-seen"
     /// Nature (religious channels) keeps its own bag, so a Nature draw does not reset the other one.
     static func seenKey(reverent: Bool) -> String { reverent ? seenKey + "-nature" : seenKey }
-    static func draw(_ rows: [VisualizerPiece], reverent: Bool, seen: [String], roll: Double, startRoll: Double)
+    /// `passed` are the pieces that could not open just now (VisualizerPlayer.run). None is drawn while
+    /// another piece can play, at a refill too: with two pieces, one refused every time, the other is
+    /// the one drawn. They are not in the bag returned, so they keep their turn. When every piece has
+    /// been passed the list rules nothing out, and one of them is tried again.
+    static func draw(_ rows: [VisualizerPiece], reverent: Bool, seen: [String], passed: [String] = [], roll: Double, startRoll: Double)
         -> (piece: VisualizerPiece, offset: TimeInterval, play: TimeInterval, seen: [String])? {
         // Owner, 2026-11-26: every piece on a sound channel, only Nature on a religious one.
         let suited = rows.filter { !reverent || $0.reverent == true }
         guard !suited.isEmpty else { return nil }
-        var fresh = suited.filter { !seen.contains($0.id) }
+        let open = suited.filter { !passed.contains($0.id) }
+        let pool = open.isEmpty ? suited : open
+        var fresh = pool.filter { !seen.contains($0.id) }
         var bag = seen
         if fresh.isEmpty {
             bag = []
             // Never the piece just shown when another exists; a list of one piece (or one id) repeats it.
-            let others = suited.filter { $0.id != seen.last }
-            fresh = others.isEmpty ? suited : others
+            let others = pool.filter { $0.id != seen.last }
+            fresh = others.isEmpty ? pool : others
         }
         let piece = fresh[min(fresh.count - 1, Int(roll * Double(fresh.count)))]
         let room = max(0, piece.seconds - 60)
@@ -126,11 +132,9 @@ enum Visualizer {
 
     /// The bag to store after a try at a piece. Only a piece that played, or whose file is broken, is
     /// spent; a try that failed for now (no sign-in, a refused link, a timeout, the network) leaves the
-    /// bag as it was. `drawn` is `draw`'s `seen`; `passed` are the pieces skipped for now, which were
-    /// lent to `draw` and are not spent either.
-    static func bag(after outcome: VisualizerOutcome, stored: [String], drawn: [String], passed: [String]) -> [String] {
-        guard outcome.countsAsSeen else { return stored }
-        return drawn.enumerated().filter { $0.offset == drawn.count - 1 || !passed.contains($0.element) }.map(\.element)
+    /// bag as it was. `drawn` is `draw`'s `seen`.
+    static func bag(after outcome: VisualizerOutcome, stored: [String], drawn: [String]) -> [String] {
+        outcome.countsAsSeen ? drawn : stored
     }
 
     /// How a file that failed to open is counted: the network, or a refusal, may pass (`notNow`);

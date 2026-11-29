@@ -6530,24 +6530,49 @@ func visualizerBagKeepsAPieceThatFailedForNow() throws {
     let stored = ["p1"]
     var passed: [String] = [], tried: [String] = []
     for k in 0..<3 {
-        let d = try require(Visualizer.draw(rows, reverent: false, seen: passed + stored, roll: Double(k) / 3, startRoll: 0))
+        let d = try require(Visualizer.draw(rows, reverent: false, seen: stored, passed: passed, roll: Double(k) / 3, startRoll: 0))
         try expect(!passed.contains(d.piece.id) && d.piece.id != "p1", "a piece skipped for now, or spent, was drawn again")
-        try expectEqual(Visualizer.bag(after: .notNow, stored: stored, drawn: d.seen, passed: passed), stored, "a try that failed for now spent a piece")
-        try expectEqual(Visualizer.bag(after: .superseded, stored: stored, drawn: d.seen, passed: passed), stored)
+        try expectEqual(Visualizer.bag(after: .notNow, stored: stored, drawn: d.seen), stored, "a try that failed for now spent a piece")
+        try expectEqual(Visualizer.bag(after: .superseded, stored: stored, drawn: d.seen), stored)
         passed.append(d.piece.id)
         tried.append(d.piece.id)
     }
     try expectEqual(Set(tried), ["p2", "p3", "p4"])
     // The outage ends and a piece plays: it alone joins the bag; the pieces skipped keep their turn.
-    let d = try require(Visualizer.draw(rows, reverent: false, seen: ["p2"] + stored, roll: 0, startRoll: 0))
+    let d = try require(Visualizer.draw(rows, reverent: false, seen: stored, passed: ["p2"], roll: 0, startRoll: 0))
     try expectEqual(d.piece.id, "p3")
-    try expectEqual(Visualizer.bag(after: .shown, stored: stored, drawn: d.seen, passed: ["p2"]), ["p1", "p3"])
+    try expectEqual(Visualizer.bag(after: .shown, stored: stored, drawn: d.seen), ["p1", "p3"])
     // A broken file is spent too, so the bag moves past it.
-    try expectEqual(Visualizer.bag(after: .broken, stored: stored, drawn: d.seen, passed: ["p2"]), ["p1", "p3"])
-    // Every piece spent or skipped: the bag refills, and the piece that plays starts it.
-    let refill = try require(Visualizer.draw(rows, reverent: false, seen: ["p2", "p3", "p4"] + stored, roll: 0, startRoll: 0))
-    try expectEqual(Visualizer.bag(after: .shown, stored: stored, drawn: refill.seen, passed: ["p2", "p3", "p4"]), [refill.piece.id])
-    try expect(refill.piece.id != "p1", "the piece just shown came straight back")
+    try expectEqual(Visualizer.bag(after: .broken, stored: stored, drawn: d.seen), ["p1", "p3"])
+    // Every piece spent or skipped: the bag refills with the one piece that can play, p1, though it
+    // was the last one shown. A skipped piece is not drawn ahead of it (PR 156 review, round 1).
+    for roll in [0, 0.34, 0.67, 0.99] {
+        let refill = try require(Visualizer.draw(rows, reverent: false, seen: stored, passed: ["p2", "p3", "p4"], roll: roll, startRoll: 0))
+        try expectEqual(refill.piece.id, "p1", "roll \(roll)")
+        try expectEqual(Visualizer.bag(after: .shown, stored: stored, drawn: refill.seen), ["p1"])
+    }
+    // With a choice, the refill still leaves out the piece just shown, and the skipped one.
+    let choice = try require(Visualizer.draw(rows, reverent: false, seen: ["p3", "p4", "p1"], passed: ["p2"], roll: 0, startRoll: 0))
+    try expectEqual(choice.piece.id, "p3")
+    let far = try require(Visualizer.draw(rows, reverent: false, seen: ["p3", "p4", "p1"], passed: ["p2"], roll: 0.99, startRoll: 0))
+    try expectEqual(far.piece.id, "p4")
+    // Every piece skipped: the list rules nothing out, and a piece not yet shown is tried again.
+    let all = try require(Visualizer.draw(rows, reverent: false, seen: stored, passed: ["p2", "p3", "p4", "p1"], roll: 0, startRoll: 0))
+    try expectEqual(all.piece.id, "p2")
+
+    // Two pieces, the stored bag ["p1"], and p2 refused every time, as VisualizerPlayer.run draws:
+    // p1 is shown on the try after each refusal, and p2 is never drawn twice in a row.
+    let two = Array(rows.prefix(2))
+    var bag = ["p1"], skipped: [String] = [], drawn: [String] = []
+    for k in 0..<12 {
+        let pick = try require(Visualizer.draw(two, reverent: false, seen: bag, passed: skipped, roll: Double(k % 4) / 4, startRoll: 0))
+        let outcome: VisualizerOutcome = pick.piece.id == "p2" ? .notNow : .shown
+        bag = Visualizer.bag(after: outcome, stored: bag, drawn: pick.seen)
+        if outcome == .shown { skipped = [] } else if !skipped.contains(pick.piece.id) { skipped.append(pick.piece.id) }
+        drawn.append(pick.piece.id)
+    }
+    try expectEqual(drawn, Array(repeating: ["p2", "p1"], count: 6).flatMap { $0 })
+    try expectEqual(bag, ["p1"], "the refused piece was spent")
 
     // What a failed file counts as: the network and a refusal may pass; anything else is the file.
     func error(_ domain: String, _ code: Int, under: NSError? = nil) -> NSError {

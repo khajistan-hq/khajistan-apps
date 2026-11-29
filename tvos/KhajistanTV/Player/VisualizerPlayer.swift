@@ -63,8 +63,7 @@ final class VisualizerPlayer {
             }
             let key = Visualizer.seenKey(reverent: reverent)
             let seen = UserDefaults.standard.stringArray(forKey: key) ?? []
-            // `passed` first, so "never the piece just shown" still reads the stored bag's last piece.
-            guard let pick = Visualizer.draw(rows, reverent: reverent, seen: passed + seen,
+            guard let pick = Visualizer.draw(rows, reverent: reverent, seen: seen, passed: passed,
                                              roll: Double.random(in: 0..<1), startRoll: Double.random(in: 0..<1)) else {
                 problem = "no picture for this kind of channel yet"
                 // Read the list again next time: a piece of this kind may be published meanwhile.
@@ -75,10 +74,10 @@ final class VisualizerPlayer {
             let outcome = await play(pick.piece, at: pick.offset, auth: auth, gen: gen)
             // A cancelled or superseded run counts nothing, whatever the outcome reads.
             if !Task.isCancelled, gen == generation {
-                UserDefaults.standard.set(Visualizer.bag(after: outcome, stored: seen, drawn: pick.seen, passed: passed), forKey: key)
+                UserDefaults.standard.set(Visualizer.bag(after: outcome, stored: seen, drawn: pick.seen), forKey: key)
                 switch outcome {
                 case .shown: shownReverent = reverent; passed = []
-                case .notNow: passed.append(pick.piece.id)
+                case .notNow: if !passed.contains(pick.piece.id) { passed.append(pick.piece.id) }
                 case .broken, .superseded: break
                 }
             }

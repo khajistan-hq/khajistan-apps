@@ -98,14 +98,13 @@ struct Failure: Error { let message: String }
         try check(invalidated == 1,"explicit same-account login invalidates old captions")
         // A refused refresh keeps the preview password; a chosen sign-out clears it (shared TV).
         let shared=try store();shared.setPreviewPassword("preview-fixture")
-        var ended=0;shared.onSessionEnd={ ended += 1 }
+        var ended=0;_ = shared.observeAccess { ended += 1 }
         let refused=Task { try? await shared.validAccessToken() };try await waitRequest()
         URLSession.release("a",code:401);_ = await refused.value
         try check(shared.session == nil && shared.previewPassword == "preview-fixture","a refused refresh keeps the preview password")
-        // The apps clear the Reading Room page cache from this hook: both endings must reach it.
+        // The apps drop the Reading Room pages from the access observer: a session that ends must reach it.
         try check(ended == 1,"a refused refresh reports the session ended")
         await shared.signOut()
-        try check(ended == 2,"sign-out reports the session ended")
         try check(shared.previewPassword == nil && Keychain.read("preview") == nil,"sign-out clears the preview password")
         // A delayed MFA response must not undo logout or a newer login, including the same user.
         URLSession.hasFactor = true
@@ -151,7 +150,9 @@ struct Failure: Error { let message: String }
         // live on there). The refreshed session is never kept on the device.
         do {
             let current=try store(expiresAt:Date().addingTimeInterval(3600))
+            var ended=0;_ = current.observeAccess { ended += 1 }
             await current.signOut()
+            try check(ended == 1,"sign-out reports the session ended")
             for _ in 0..<100 where URLSession.logouts.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
             try check(URLSession.logouts == ["Bearer old"] && URLSession.pending.isEmpty,"current token signs out as it is")
             let expired=try store()

@@ -517,8 +517,8 @@ final class ReadingStore {
             if state.image != nil { continue }
             let session = urlSession
             Task {
+                let epoch = RRPageDisk.current
                 let image = await Task.detached(priority: .utility) { () -> UIImage? in
-                    let epoch = RRPageDisk.current
                     guard let (data, response) = try? await SupabaseRoute.data(for: URLRequest(url: url), session: session),
                           (response as? HTTPURLResponse)?.statusCode == 200,
                           let image = PnvImages.downsample(data, maxPixel: 720) else { return nil }
@@ -744,10 +744,11 @@ final class ReadingStore {
         }
         guard let answer = thumbAnswers[key], answer.until > Date(), case .page(let url) = RRPageOutcome.decide(answer.answer) else { return nil }
         let session = urlSession
+        // Taken here, on the main actor: an account change after this line refuses the write.
+        let epoch = RRPageDisk.current
         let image: UIImage? = await Task.detached(priority: .utility) {
             let path = url.path
             if let held = RRPageDisk.read(path), let image = PnvImages.downsample(held, maxPixel: 320) { return image }
-            let epoch = RRPageDisk.current
             guard let (data, response) = try? await SupabaseRoute.data(for: URLRequest(url: url), session: session),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let image = PnvImages.downsample(data, maxPixel: 320) else { return nil }
@@ -815,9 +816,10 @@ final class ReadingStore {
         // Keyed by the file the server pointed to (bucket and name, not the signature), so the
         // full tier and the view-only tier of one page are never served in each other's place.
         let path = url.path
+        // Taken here, on the main actor: an account change after this line refuses the write.
+        let epoch = RRPageDisk.current
         return await Task.detached(priority: priority) {
             if let held = RRPageDisk.read(path), let image = PnvImages.downsample(held, maxPixel: 4096) { return image }
-            let epoch = RRPageDisk.current
             guard let (data, response) = try? await SupabaseRoute.data(for: URLRequest(url: url), session: session),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let image = PnvImages.downsample(data, maxPixel: 4096) else { return nil }

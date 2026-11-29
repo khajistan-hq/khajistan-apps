@@ -30,6 +30,12 @@ enum Keychain {
         return found as? Data
     }
 
+    /// The keychain answered that nothing is stored under the account. False when it would not
+    /// answer at all (locked, interrupted), which `read` cannot tell from an empty account.
+    static func isMissing(_ account: String) -> Bool {
+        SecItemCopyMatching(identity(account) as CFDictionary, nil) == errSecItemNotFound
+    }
+
     /// The access group the app shares with its Top Shelf extension, from Info.plist
     /// (`$(AppIdentifierPrefix)com.khajistan.tv.shared`). Nil when the build left it unexpanded.
     static var sharedGroup: String? {

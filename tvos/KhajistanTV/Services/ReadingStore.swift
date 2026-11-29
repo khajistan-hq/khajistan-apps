@@ -895,13 +895,20 @@ enum RRPageDisk {
         return folder.appendingPathComponent(digest + ".sealed")
     }
 
-    private static let key: SymmetricKey? = {
+    private static let key: SymmetricKey? = loadKey()
+
+    /// The kept key, or a new one only when the keychain says none is kept (or the kept item is
+    /// not a key). A keychain that would not answer means no cache for this run: a new key made
+    /// then would leave every kept page unreadable.
+    static func loadKey() -> SymmetricKey? {
         let account = "reading-room-page-key"
-        if let held = Keychain.read(account), held.count == 32 { return SymmetricKey(data: held) }
+        let held = Keychain.read(account)
+        if let held, held.count == 32 { return SymmetricKey(data: held) }
+        guard held != nil || Keychain.isMissing(account) else { return nil }
         let made = SymmetricKey(size: .bits256)
         guard (try? Keychain.write(made.withUnsafeBytes { Data($0) }, account: account)) != nil else { return nil }
         return made
-    }()
+    }
 
     static func remove(_ path: String) { try? FileManager.default.removeItem(at: file(path)) }
 

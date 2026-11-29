@@ -75,11 +75,8 @@ final class VisualizerPlayer {
             // A cancelled or superseded run counts nothing, whatever the outcome reads.
             if !Task.isCancelled, gen == generation {
                 UserDefaults.standard.set(Visualizer.bag(after: outcome, stored: seen, drawn: pick.seen), forKey: key)
-                switch outcome {
-                case .shown: shownReverent = reverent; passed = []
-                case .notNow: if !passed.contains(pick.piece.id) { passed.append(pick.piece.id) }
-                case .broken, .superseded: break
-                }
+                if outcome == .shown { shownReverent = reverent }
+                passed = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: passed, rows: rows, reverent: reverent)
             }
             // The next piece starts loading `lead` seconds before this one ends, so it is up before the end.
             let wait = outcome == .shown ? max(5, pick.play - Self.lead) : (ready ? 30 : 60)

@@ -6568,11 +6568,40 @@ func visualizerBagKeepsAPieceThatFailedForNow() throws {
         let pick = try require(Visualizer.draw(two, reverent: false, seen: bag, passed: skipped, roll: Double(k % 4) / 4, startRoll: 0))
         let outcome: VisualizerOutcome = pick.piece.id == "p2" ? .notNow : .shown
         bag = Visualizer.bag(after: outcome, stored: bag, drawn: pick.seen)
-        if outcome == .shown { skipped = [] } else if !skipped.contains(pick.piece.id) { skipped.append(pick.piece.id) }
+        skipped = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: skipped, rows: two, reverent: false)
         drawn.append(pick.piece.id)
     }
     try expectEqual(drawn, Array(repeating: ["p2", "p1"], count: 6).flatMap { $0 })
     try expectEqual(bag, ["p1"], "the refused piece was spent")
+
+    // The same two pieces, and p1 times out once, on its first try (PR 156 review, round 2). Both are
+    // then passed; p1 works again and must be drawn on the try after each refusal of p2, as before.
+    bag = ["p1"]; skipped = []; drawn = []
+    var shown: [String] = [], p1Tries = 0
+    for k in 0..<12 {
+        let pick = try require(Visualizer.draw(two, reverent: false, seen: bag, passed: skipped, roll: Double(k % 4) / 4, startRoll: 0))
+        var outcome = VisualizerOutcome.notNow
+        if pick.piece.id == "p1" { p1Tries += 1; if p1Tries > 1 { outcome = .shown } }
+        bag = Visualizer.bag(after: outcome, stored: bag, drawn: pick.seen)
+        skipped = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: skipped, rows: two, reverent: false)
+        drawn.append(pick.piece.id)
+        if outcome == .shown { shown.append(pick.piece.id) }
+    }
+    try expectEqual(drawn, Array(repeating: ["p2", "p1"], count: 6).flatMap { $0 }, "a piece that failed once was not tried again")
+    try expectEqual(shown, Array(repeating: "p1", count: 5))
+    try expectEqual(bag, ["p1"])
+    // The list itself: cleared when a failed try fills it or a piece plays, kept otherwise.
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "p2", passed: [], rows: two, reverent: false), ["p2"])
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "p2", passed: ["p2"], rows: two, reverent: false), ["p2"])
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "p1", passed: ["p2"], rows: two, reverent: false), [])
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "p3", passed: ["p2"], rows: rows, reverent: false), ["p2", "p3"])
+    try expectEqual(Visualizer.passed(after: .shown, piece: "p1", passed: ["p2"], rows: two, reverent: false), [])
+    try expectEqual(Visualizer.passed(after: .broken, piece: "p1", passed: ["p2"], rows: two, reverent: false), ["p2"])
+    try expectEqual(Visualizer.passed(after: .superseded, piece: "p1", passed: ["p2"], rows: two, reverent: false), ["p2"])
+    // A religious channel counts only its own pieces: one Nature piece refused fills the list.
+    let mixed = two + [VisualizerPiece(id: "n", title: nil, category: nil, seconds: 1800, play_url: "u", reverent: true)]
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "n", passed: [], rows: mixed, reverent: true), [])
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "n", passed: [], rows: mixed, reverent: false), ["n"])
 
     // What a failed file counts as: the network and a refusal may pass; anything else is the file.
     func error(_ domain: String, _ code: Int, under: NSError? = nil) -> NSError {

@@ -107,7 +107,8 @@ enum Visualizer {
     /// `passed` are the pieces that could not open just now (VisualizerPlayer.run). None is drawn while
     /// another piece can play, at a refill too: with two pieces, one refused every time, the other is
     /// the one drawn. They are not in the bag returned, so they keep their turn. When every piece has
-    /// been passed the list rules nothing out, and one of them is tried again.
+    /// been passed the list rules nothing out, and one of them is tried again; the player does not let
+    /// the list get there (`passed(after:)`).
     static func draw(_ rows: [VisualizerPiece], reverent: Bool, seen: [String], passed: [String] = [], roll: Double, startRoll: Double)
         -> (piece: VisualizerPiece, offset: TimeInterval, play: TimeInterval, seen: [String])? {
         // Owner, 2026-11-26: every piece on a sound channel, only Nature on a religious one.
@@ -135,6 +136,21 @@ enum Visualizer {
     /// bag as it was. `drawn` is `draw`'s `seen`.
     static func bag(after outcome: VisualizerOutcome, stored: [String], drawn: [String]) -> [String] {
         outcome.countsAsSeen ? drawn : stored
+    }
+
+    /// The `passed` list after a try, as VisualizerPlayer.run keeps it. A piece that played clears it. A
+    /// try that failed for now adds its piece, and when that leaves every suited piece in the list the
+    /// list is cleared: `draw` would otherwise keep the stored bag out and draw the same refused piece
+    /// every time, past a piece that failed once and works again (PR 156 review, round 2).
+    static func passed(after outcome: VisualizerOutcome, piece: String, passed: [String], rows: [VisualizerPiece], reverent: Bool) -> [String] {
+        switch outcome {
+        case .shown: return []
+        case .broken, .superseded: return passed
+        case .notNow:
+            let next = passed.contains(piece) ? passed : passed + [piece]
+            let suited = rows.filter { !reverent || $0.reverent == true }
+            return suited.allSatisfy { next.contains($0.id) } ? [] : next
+        }
     }
 
     /// How a file that failed to open is counted: the network, or a refusal, may pass (`notNow`);

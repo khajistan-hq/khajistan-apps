@@ -105,8 +105,13 @@ final class ReadingStore {
     private func dropViewerPages() {
         inflight.values.forEach { $0.cancel() }
         inflight.removeAll()
-        answers.removeAll(); thumbAnswers.removeAll()
-        pages.removeAllObjects(); thumbs.removeAllObjects()
+        answers.removeAll()
+        thumbAnswers.removeAll()
+        pages.removeAllObjects()
+        thumbs.removeAllObjects()
+        // ponytail: the folder (400 MB at most) is deleted on the main actor, so a download that
+        // lands next is refused by its epoch. Move the delete off it if a sign-in ever stalls.
+        RRPageDisk.purge()
     }
 
     /// The preview gate's header when a password is held and the origin is the site.

@@ -6677,8 +6677,9 @@ func visualizerBagKeepsAPieceThatFailedForNow() throws {
 /// never shown again. This runs every small arrangement through the three functions
 /// VisualizerPlayer.run calls, in its order, and names the first arrangement that breaks a rule.
 func visualizerNoArrangementShutsAPieceOut() throws {
-    // What a piece does on each try: plays, has a broken file, never opens, or opens on its 2nd or 3rd try.
-    enum Kind: String, CaseIterable { case works, broken, never, once, twice }
+    // What a piece does on each try: plays, has a broken file, never opens, opens on its 2nd or 3rd try,
+    // or plays once and then never opens again.
+    enum Kind: String, CaseIterable { case works, broken, never, once, twice, lapses }
     func outcome(_ kind: Kind, try n: Int) -> VisualizerOutcome {
         switch kind {
         case .works: return .shown
@@ -6686,6 +6687,7 @@ func visualizerNoArrangementShutsAPieceOut() throws {
         case .never: return .notNow
         case .once: return n > 1 ? .shown : .notNow
         case .twice: return n > 2 ? .shown : .notNow
+        case .lapses: return n == 1 ? .shown : .notNow
         }
     }
     func piece(_ id: String, reverent: Bool?) -> VisualizerPiece {
@@ -6725,7 +6727,7 @@ func visualizerNoArrangementShutsAPieceOut() throws {
         // full bag both ways round. Always two bags that name a piece no longer in the list.
         let bags = (count < 4 ? orders(ids) : [[]] + ids.map { [$0] } + [ids, ids.reversed()]) + [["gone"], [ids[0], "gone"]]
         for kindList in kinds {
-            let eventually = kindList.map { $0 != .broken && $0 != .never }
+            let eventually = kindList.map { $0 != .broken && $0 != .never && $0 != .lapses }
             // The same pieces on a sound channel, then as the Nature pieces of a religious channel
             // whose list and bag also hold sound pieces, which must never be drawn or counted there.
             for reverent in [false, true] {
@@ -6760,7 +6762,8 @@ func visualizerNoArrangementShutsAPieceOut() throws {
                             if how == .shown { lastShown[i] = k }
                             for j in 0..<count {
                                 // Every piece, failing or not, keeps being tried: a file or a link can come back.
-                                try expect(k - lastTry[j] <= wait, "\(name()): \(ids[j]) was not tried for \(k - lastTry[j]) tries (limit \(wait))")
+                                // k - lastTry[j] - 1 is the number of tries the others had since this piece's last one.
+                                try expect(k - lastTry[j] - 1 <= wait, "\(name()): the others had \(k - lastTry[j] - 1) tries since \(ids[j]) was last tried (limit \(wait))")
                                 // (a) A piece that works is shown.
                                 if eventually[j] {
                                     try expect(k - lastShown[j] <= gap, "\(name()): \(ids[j]) works and was not shown for \(k - lastShown[j]) tries (limit \(gap))")
@@ -6772,7 +6775,7 @@ func visualizerNoArrangementShutsAPieceOut() throws {
             }
         }
     }
-    try expectEqual(runs, (5 * 4 + 25 * 7 + 125 * 18) * 10 + 625 * 9 * 4, "the number of arrangements run")
+    try expectEqual(runs, (6 * 4 + 36 * 7 + 216 * 18) * 10 + 1296 * 9 * 4, "the number of arrangements run")
 }
 
 func visualizerModesCycle() throws {

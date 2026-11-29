@@ -195,6 +195,7 @@ final class AppModel {
         }
         // No page a signed-in reader opened stays on the device once the session ends.
         auth.onSessionEnd = { Task.detached(priority: .utility) { RRPageDisk.purge() } }
+        _ = auth.observeAccess { [weak self] in self?.stopFilmAway() }
         auth.onPreviewPasswordChange = { [weak self] in
             self?.reading.previewCredentialDidChange()
             // The dial changes with the password: a region page open on the old one goes too.
@@ -232,13 +233,17 @@ final class AppModel {
             pip.stop()
             transmission.stop()
         }
-        if let film = filmPiP {
-            filmPiP = nil
-            // Kept first, so the film opened again from the window resumes where it had got to.
-            film.recordPlace()
-            film.pip.stop()
-            film.controller.stop()
-        }
+        stopFilmAway()
+    }
+
+    /// Also on sign-out or another account: a film granted to one account does not play on.
+    private func stopFilmAway() {
+        guard let film = filmPiP else { return }
+        filmPiP = nil
+        // Kept first, so the film opened again from the window resumes where it had got to.
+        film.recordPlace()
+        film.pip.stop()
+        film.controller.stop()
     }
 
     /// Access changes revoke Transmission without interrupting public Receiver playback.

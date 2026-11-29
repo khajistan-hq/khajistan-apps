@@ -463,6 +463,8 @@ struct FilmPlayerScreen: View {
             }
         }
         .task { start() }
+        // The full film was granted to one account: sign-out or another account closes it.
+        .onChange(of: model.auth.accessGeneration) { _, _ in if playback.isFull { close() } }
         .onDisappear { stop() }
     }
 

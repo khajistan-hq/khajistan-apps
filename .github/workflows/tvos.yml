@@ -76,6 +76,8 @@ jobs:
         run: KJ_AUTH_TEST_PLATFORMS=tvos sh tvos/scripts/test-auth-session.sh
       - name: Reading Room cache regressions
         run: sh tvos/scripts/test-reading-cache.sh
+      - name: Film grant belongs to the account that asked
+        run: sh tvos/scripts/test-film-access.sh
       - name: Transmission picture-in-picture session regressions
         run: sh tvos/scripts/test-transmission-pip.sh
       - name: Transmission stored subtitles (several languages per programme)

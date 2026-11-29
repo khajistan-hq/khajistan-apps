@@ -151,6 +151,8 @@ struct FilmPlayerView: View {
                 .environment(\.palette, palette)
         }
         .task { await open() }
+        // The full film was granted to one account: sign-out or another account closes it.
+        .onChange(of: model.auth.accessGeneration) { _, _ in if full != nil { stop() } }
         #if DEBUG
         // `-kjrestoreover YES`: eight seconds after the first player opens, the picture-in-picture
         // window's "full screen" is asked for, so a UI test sees the film reopen over a cover.

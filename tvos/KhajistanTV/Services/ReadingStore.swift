@@ -931,9 +931,9 @@ enum RRPageDisk {
     }
 
     static func write(_ data: Data, _ path: String, since started: Int) {
+        guard let key, let sealed = try? AES.GCM.seal(data, using: key, authenticating: Data(path.utf8)).combined else { return }
         lock.withLock {
-            guard started == epoch, let key,
-                  let sealed = try? AES.GCM.seal(data, using: key, authenticating: Data(path.utf8)).combined else { return }
+            guard started == epoch else { return }
             RRPrivateFiles.write(sealed, to: file(path))
         }
     }

@@ -47,8 +47,9 @@ final class VisualizerPlayer {
         // A devotional programme never keeps an After Hours picture, not even while Nature loads (and the other
         // way round): a change of kind clears the picture at once. Only a sign-in change keeps it up.
         if ready, shownReverent != reverent { stop() }
-        // Pieces that could not open just now. They are skipped until one plays, and are never written to the
-        // stored bag: a signed-out viewer or a short outage must not use up every piece's turn.
+        // Pieces tried since one last played (Visualizer.passed). They are skipped while another piece is left
+        // to try. One that could not open just now is never written to the stored bag: a signed-out viewer
+        // or a short outage must not use up every piece's turn.
         var passed: [String] = []
         while !Task.isCancelled, gen == generation {
             // A failed step is tried again in a minute rather than waiting for a mode change.
@@ -63,8 +64,7 @@ final class VisualizerPlayer {
             }
             let key = Visualizer.seenKey(reverent: reverent)
             let seen = UserDefaults.standard.stringArray(forKey: key) ?? []
-            // `passed` first, so "never the piece just shown" still reads the stored bag's last piece.
-            guard let pick = Visualizer.draw(rows, reverent: reverent, seen: passed + seen,
+            guard let pick = Visualizer.draw(rows, reverent: reverent, seen: seen, passed: passed,
                                              roll: Double.random(in: 0..<1), startRoll: Double.random(in: 0..<1)) else {
                 problem = "no picture for this kind of channel yet"
                 // Read the list again next time: a piece of this kind may be published meanwhile.
@@ -75,12 +75,9 @@ final class VisualizerPlayer {
             let outcome = await play(pick.piece, at: pick.offset, auth: auth, gen: gen)
             // A cancelled or superseded run counts nothing, whatever the outcome reads.
             if !Task.isCancelled, gen == generation {
-                UserDefaults.standard.set(Visualizer.bag(after: outcome, stored: seen, drawn: pick.seen, passed: passed), forKey: key)
-                switch outcome {
-                case .shown: shownReverent = reverent; passed = []
-                case .notNow: passed.append(pick.piece.id)
-                case .broken, .superseded: break
-                }
+                UserDefaults.standard.set(Visualizer.bag(after: outcome, stored: seen, drawn: pick.seen), forKey: key)
+                if outcome == .shown { shownReverent = reverent }
+                passed = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: passed, rows: rows, reverent: reverent)
             }
             // The next piece starts loading `lead` seconds before this one ends, so it is up before the end.
             let wait = outcome == .shown ? max(5, pick.play - Self.lead) : (ready ? 30 : 60)

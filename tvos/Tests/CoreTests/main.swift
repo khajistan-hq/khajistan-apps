@@ -6590,24 +6590,135 @@ func visualizerBagKeepsAPieceThatFailedForNow() throws {
     let stored = ["p1"]
     var passed: [String] = [], tried: [String] = []
     for k in 0..<3 {
-        let d = try require(Visualizer.draw(rows, reverent: false, seen: passed + stored, roll: Double(k) / 3, startRoll: 0))
+        let d = try require(Visualizer.draw(rows, reverent: false, seen: stored, passed: passed, roll: Double(k) / 3, startRoll: 0))
         try expect(!passed.contains(d.piece.id) && d.piece.id != "p1", "a piece skipped for now, or spent, was drawn again")
-        try expectEqual(Visualizer.bag(after: .notNow, stored: stored, drawn: d.seen, passed: passed), stored, "a try that failed for now spent a piece")
-        try expectEqual(Visualizer.bag(after: .superseded, stored: stored, drawn: d.seen, passed: passed), stored)
+        try expectEqual(Visualizer.bag(after: .notNow, stored: stored, drawn: d.seen), stored, "a try that failed for now spent a piece")
+        try expectEqual(Visualizer.bag(after: .superseded, stored: stored, drawn: d.seen), stored)
         passed.append(d.piece.id)
         tried.append(d.piece.id)
     }
     try expectEqual(Set(tried), ["p2", "p3", "p4"])
     // The outage ends and a piece plays: it alone joins the bag; the pieces skipped keep their turn.
-    let d = try require(Visualizer.draw(rows, reverent: false, seen: ["p2"] + stored, roll: 0, startRoll: 0))
+    let d = try require(Visualizer.draw(rows, reverent: false, seen: stored, passed: ["p2"], roll: 0, startRoll: 0))
     try expectEqual(d.piece.id, "p3")
-    try expectEqual(Visualizer.bag(after: .shown, stored: stored, drawn: d.seen, passed: ["p2"]), ["p1", "p3"])
+    try expectEqual(Visualizer.bag(after: .shown, stored: stored, drawn: d.seen), ["p1", "p3"])
     // A broken file is spent too, so the bag moves past it.
-    try expectEqual(Visualizer.bag(after: .broken, stored: stored, drawn: d.seen, passed: ["p2"]), ["p1", "p3"])
-    // Every piece spent or skipped: the bag refills, and the piece that plays starts it.
-    let refill = try require(Visualizer.draw(rows, reverent: false, seen: ["p2", "p3", "p4"] + stored, roll: 0, startRoll: 0))
-    try expectEqual(Visualizer.bag(after: .shown, stored: stored, drawn: refill.seen, passed: ["p2", "p3", "p4"]), [refill.piece.id])
-    try expect(refill.piece.id != "p1", "the piece just shown came straight back")
+    try expectEqual(Visualizer.bag(after: .broken, stored: stored, drawn: d.seen), ["p1", "p3"])
+    // Every piece spent or skipped: the bag refills with the one piece that can play, p1, though it
+    // was the last one shown. A skipped piece is not drawn ahead of it (PR 156 review, round 1).
+    for roll in [0, 0.34, 0.67, 0.99] {
+        let refill = try require(Visualizer.draw(rows, reverent: false, seen: stored, passed: ["p2", "p3", "p4"], roll: roll, startRoll: 0))
+        try expectEqual(refill.piece.id, "p1", "roll \(roll)")
+        try expectEqual(Visualizer.bag(after: .shown, stored: stored, drawn: refill.seen), ["p1"])
+    }
+    // With a choice, the refill still leaves out the piece just shown, and the skipped one.
+    let choice = try require(Visualizer.draw(rows, reverent: false, seen: ["p3", "p4", "p1"], passed: ["p2"], roll: 0, startRoll: 0))
+    try expectEqual(choice.piece.id, "p3")
+    let far = try require(Visualizer.draw(rows, reverent: false, seen: ["p3", "p4", "p1"], passed: ["p2"], roll: 0.99, startRoll: 0))
+    try expectEqual(far.piece.id, "p4")
+    // Every piece skipped: the list rules nothing out, and a piece not yet shown is tried again.
+    let all = try require(Visualizer.draw(rows, reverent: false, seen: stored, passed: ["p2", "p3", "p4", "p1"], roll: 0, startRoll: 0))
+    try expectEqual(all.piece.id, "p2")
+
+    // Two pieces, the stored bag ["p1"], and p2 refused every time, as VisualizerPlayer.run draws:
+    // p1 is shown on the try after each refusal, and p2 is never drawn twice in a row.
+    let two = Array(rows.prefix(2))
+    var bag = ["p1"], skipped: [String] = [], drawn: [String] = []
+    for k in 0..<12 {
+        let pick = try require(Visualizer.draw(two, reverent: false, seen: bag, passed: skipped, roll: Double(k % 4) / 4, startRoll: 0))
+        let outcome: VisualizerOutcome = pick.piece.id == "p2" ? .notNow : .shown
+        bag = Visualizer.bag(after: outcome, stored: bag, drawn: pick.seen)
+        skipped = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: skipped, rows: two, reverent: false)
+        drawn.append(pick.piece.id)
+    }
+    try expectEqual(drawn, Array(repeating: ["p2", "p1"], count: 6).flatMap { $0 })
+    try expectEqual(bag, ["p1"], "the refused piece was spent")
+
+    // The same two pieces, and p1 times out once, on its first try (PR 156 review, round 2). Both are
+    // then passed; p1 works again and must be drawn on the try after each refusal of p2, as before.
+    bag = ["p1"]; skipped = []; drawn = []
+    var shown: [String] = [], p1Tries = 0
+    for k in 0..<12 {
+        let pick = try require(Visualizer.draw(two, reverent: false, seen: bag, passed: skipped, roll: Double(k % 4) / 4, startRoll: 0))
+        var outcome = VisualizerOutcome.notNow
+        if pick.piece.id == "p1" { p1Tries += 1; if p1Tries > 1 { outcome = .shown } }
+        bag = Visualizer.bag(after: outcome, stored: bag, drawn: pick.seen)
+        skipped = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: skipped, rows: two, reverent: false)
+        drawn.append(pick.piece.id)
+        if outcome == .shown { shown.append(pick.piece.id) }
+    }
+    try expectEqual(drawn, Array(repeating: ["p2", "p1"], count: 6).flatMap { $0 }, "a piece that failed once was not tried again")
+    try expectEqual(shown, Array(repeating: "p1", count: 5))
+    try expectEqual(bag, ["p1"])
+    // p1's file is broken every time and p2 times out once, then works (PR 156 review, round 3).
+    // p2 must come back; before, the list stayed ["p2"] and only the broken p1 was drawn.
+    bag = ["p1"]; skipped = []; drawn = []; shown = []
+    var p2Tries = 0
+    for k in 0..<12 {
+        let pick = try require(Visualizer.draw(two, reverent: false, seen: bag, passed: skipped, roll: Double(k % 4) / 4, startRoll: 0))
+        var outcome = VisualizerOutcome.broken
+        if pick.piece.id == "p2" { p2Tries += 1; outcome = p2Tries > 1 ? .shown : .notNow }
+        bag = Visualizer.bag(after: outcome, stored: bag, drawn: pick.seen)
+        skipped = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: skipped, rows: two, reverent: false)
+        drawn.append(pick.piece.id)
+        if outcome == .shown { shown.append(pick.piece.id) }
+    }
+    try expectEqual(drawn, Array(repeating: ["p2", "p1"], count: 6).flatMap { $0 }, "a piece that failed once was shut out by a broken one")
+    try expectEqual(shown, Array(repeating: "p2", count: 5))
+    // p1 and p2 are broken every time and p3 times out once, then works (PR 156 review, round 4).
+    // Before, the list stayed ["p3"] and the two broken pieces took every draw.
+    let three = Array(rows.prefix(3))
+    bag = []; skipped = []; drawn = []; shown = []
+    var p3Tries = 0
+    for _ in 0..<12 {
+        let pick = try require(Visualizer.draw(three, reverent: false, seen: bag, passed: skipped, roll: 0.99, startRoll: 0))
+        var outcome = VisualizerOutcome.broken
+        if pick.piece.id == "p3" { p3Tries += 1; outcome = p3Tries > 1 ? .shown : .notNow }
+        bag = Visualizer.bag(after: outcome, stored: bag, drawn: pick.seen)
+        skipped = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: skipped, rows: three, reverent: false)
+        drawn.append(pick.piece.id)
+        if outcome == .shown { shown.append(pick.piece.id) }
+    }
+    try expectEqual(Array(drawn.prefix(4)), ["p3", "p2", "p1", "p3"], "a piece that failed once was shut out by two broken ones")
+    try expectEqual(shown.count, 4, "drawn \(drawn)")
+    // The list itself: the pieces tried since one last played. A failed try adds its piece, a broken
+    // file too; when that names every piece the list starts again with that piece alone.
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "p2", passed: [], rows: two, reverent: false), ["p2"])
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "p2", passed: ["p2"], rows: two, reverent: false), ["p2"])
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "p1", passed: ["p2"], rows: two, reverent: false), ["p1"])
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "p3", passed: ["p2"], rows: rows, reverent: false), ["p2", "p3"])
+    try expectEqual(Visualizer.passed(after: .shown, piece: "p1", passed: ["p2"], rows: two, reverent: false), [])
+    try expectEqual(Visualizer.passed(after: .broken, piece: "p1", passed: ["p2"], rows: two, reverent: false), ["p1"])
+    try expectEqual(Visualizer.passed(after: .broken, piece: "p1", passed: ["p2"], rows: three, reverent: false), ["p2", "p1"])
+    try expectEqual(Visualizer.passed(after: .broken, piece: "p3", passed: ["p2", "p1"], rows: three, reverent: false), ["p3"])
+    try expectEqual(Visualizer.passed(after: .superseded, piece: "p1", passed: ["p2"], rows: two, reverent: false), ["p2"])
+    // One piece alone: the list names it, and `draw` still draws it.
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "p1", passed: [], rows: [rows[0]], reverent: false), ["p1"])
+    try expectEqual(Visualizer.draw([rows[0]], reverent: false, seen: [], passed: ["p1"], roll: 0, startRoll: 0)?.piece.id, "p1")
+    // A religious channel counts only its own pieces: one Nature piece refused fills the list.
+    let mixed = two + [VisualizerPiece(id: "n", title: nil, category: nil, seconds: 1800, play_url: "u", reverent: true)]
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "n", passed: ["p1"], rows: mixed, reverent: true), ["n"])
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "n", passed: [], rows: mixed, reverent: false), ["n"])
+    try expectEqual(Visualizer.passed(after: .notNow, piece: "n", passed: ["p1"], rows: mixed, reverent: false), ["p1", "n"])
+    // A religious channel with two Nature pieces among the sound pieces (PR 156 review, round 4):
+    // n1 times out once and n2's file is broken. The sound pieces are never in the list, and the
+    // list must start again without waiting for them, or n1 stays in it.
+    let nature = mixed + [VisualizerPiece(id: "n2", title: nil, category: nil, seconds: 1800, play_url: "u", reverent: true)]
+    try expectEqual(Visualizer.passed(after: .broken, piece: "n2", passed: ["n"], rows: nature, reverent: true), ["n2"])
+    bag = ["p1"]; skipped = []; drawn = []; shown = []
+    var nTries = 0
+    for _ in 0..<8 {
+        let pick = try require(Visualizer.draw(nature, reverent: true, seen: bag, passed: skipped, roll: 0, startRoll: 0))
+        var outcome = VisualizerOutcome.broken
+        if pick.piece.id == "n" { nTries += 1; outcome = nTries > 1 ? .shown : .notNow }
+        bag = Visualizer.bag(after: outcome, stored: bag, drawn: pick.seen)
+        skipped = Visualizer.passed(after: outcome, piece: pick.piece.id, passed: skipped, rows: nature, reverent: true)
+        try expect(skipped.count < 2, "the list named both Nature pieces: \(skipped)")
+        drawn.append(pick.piece.id)
+        if outcome == .shown { shown.append(pick.piece.id) }
+    }
+    try expectEqual(drawn, Array(repeating: ["n", "n2"], count: 4).flatMap { $0 }, "a Nature piece that failed once was shut out, or a sound piece was drawn")
+    try expectEqual(shown, ["n", "n", "n"])
 
     // What a failed file counts as: the network and a refusal may pass; anything else is the file.
     func error(_ domain: String, _ code: Int, under: NSError? = nil) -> NSError {
@@ -6620,6 +6731,111 @@ func visualizerBagKeepsAPieceThatFailedForNow() throws {
     try expectEqual(Visualizer.outcome(ofFailure: nil), .broken)
     try expect(VisualizerOutcome.shown.countsAsSeen && VisualizerOutcome.broken.countsAsSeen)
     try expect(!VisualizerOutcome.notNow.countsAsSeen && !VisualizerOutcome.superseded.countsAsSeen)
+}
+
+/// PR 156, round 5. Rounds 2, 3 and 4 each found one more arrangement where a piece that works was
+/// never shown again. This runs every small arrangement through the three functions
+/// VisualizerPlayer.run calls, in its order, and names the first arrangement that breaks a rule.
+func visualizerNoArrangementShutsAPieceOut() throws {
+    // What a piece does on each try: plays, has a broken file, never opens, opens on its 2nd or 3rd try,
+    // or plays once and then never opens again.
+    enum Kind: String, CaseIterable { case works, broken, never, once, twice, lapses }
+    func outcome(_ kind: Kind, try n: Int) -> VisualizerOutcome {
+        switch kind {
+        case .works: return .shown
+        case .broken: return .broken
+        case .never: return .notNow
+        case .once: return n > 1 ? .shown : .notNow
+        case .twice: return n > 2 ? .shown : .notNow
+        case .lapses: return n == 1 ? .shown : .notNow
+        }
+    }
+    func piece(_ id: String, reverent: Bool?) -> VisualizerPiece {
+        VisualizerPiece(id: id, title: nil, category: nil, seconds: 1800, play_url: "u", reverent: reverent)
+    }
+    // Every ordered choice of pieces: a stored bag keeps the order its pieces were spent in.
+    func orders(_ ids: [String]) -> [[String]] {
+        [[]] + ids.flatMap { id in orders(ids.filter { $0 != id }).map { [id] + $0 } }
+    }
+    let rolls: [(name: String, at: (Int) -> Double)] = [
+        ("0", { _ in 0 }), ("0.999", { _ in 0.999 }), ("k%3/3", { Double($0 % 3) / 3 }),
+        ("k%2/2", { Double($0 % 2) / 2 }), ("k%4/4", { Double($0 % 4) / 4 }),
+        ("k%5/5", { Double($0 % 5) / 5 }), ("k%7/7", { Double($0 % 7) / 7 }),
+    ]
+    // The limits are written here and are not read from the rule. With n pieces, m = n - 1 others:
+    //   waitLimit  the most tries the others get between two tries of one piece, m*m + m + 1.
+    //              m while the list of failed pieces fills and starts again; m(m+1)/2 in a round of
+    //              the bag, where each piece that plays lets the failed ones be tried again; 1 for
+    //              the refill; m(m-1)/2 in the next round, which has one piece fewer. One piece
+    //              alone is tried every time.
+    //   shownLimit the most tries in a row that do not show a piece that works, 3 * waitLimit + 2:
+    //              the slowest piece here opens on its third try, so three waits and two failed tries.
+    let waitLimit = [1: 0, 2: 3, 3: 7, 4: 13]
+    let shownLimit = [1: 2, 2: 11, 3: 23, 4: 41]
+    var runs = 0
+    for count in 1...4 {
+        let ids = (1...count).map { "p\($0)" }
+        let wait = try require(waitLimit[count]), gap = try require(shownLimit[count])
+        // Long enough for a piece to pass its limit. Four pieces take the first three rolls on a
+        // sound channel and the first on a religious one, to keep the run short; fewer take all
+        // seven and the first three.
+        let tries = gap + 4
+        let rollCount = count < 4 ? (sound: 7, nature: 3) : (sound: 3, nature: 1)
+        var kinds = [[Kind]]([[]])
+        for _ in ids { kinds = kinds.flatMap { head in Kind.allCases.map { head + [$0] } } }
+        // Up to three pieces: every stored bag. Four pieces: the empty bag, each single piece and the
+        // full bag both ways round. Always two bags that name a piece no longer in the list.
+        let bags = (count < 4 ? orders(ids) : [[]] + ids.map { [$0] } + [ids, ids.reversed()]) + [["gone"], [ids[0], "gone"]]
+        for kindList in kinds {
+            let eventually = kindList.map { $0 != .broken && $0 != .never && $0 != .lapses }
+            // The same pieces on a sound channel, then as the Nature pieces of a religious channel
+            // whose list and bag also hold sound pieces, which must never be drawn or counted there.
+            for reverent in [false, true] {
+                let rows = reverent
+                    ? [piece("s1", reverent: nil)] + ids.map { piece($0, reverent: true) } + [piece("s2", reverent: false)]
+                    : ids.map { piece($0, reverent: nil) }
+                for bag in bags {
+                    for roll in rolls.prefix(reverent ? rollCount.nature : rollCount.sound) {
+                        runs += 1
+                        var stored = reverent ? ["s1"] + bag : bag
+                        var passed: [String] = [], drawn: [String] = []
+                        var tried = [Int](repeating: 0, count: count)
+                        var lastTry = [Int](repeating: -1, count: count), lastShown = [Int](repeating: -1, count: count)
+                        var failedLast = -1
+                        let name = { "\(count) pieces \(kindList.map(\.rawValue)), stored bag \(bag), roll \(roll.name), reverent \(reverent); drawn \(drawn)" }
+                        for k in 0..<tries {
+                            let pick = try require(Visualizer.draw(rows, reverent: reverent, seen: stored, passed: passed, roll: roll.at(k), startRoll: 0), "no piece drawn")
+                            let id = pick.piece.id
+                            drawn.append(id)
+                            let i = try require(ids.firstIndex(of: id), "\(name()): \(id) does not suit the channel")
+                            tried[i] += 1
+                            let how = outcome(kindList[i], try: tried[i])
+                            // (b) A piece that failed is not the next one drawn while another piece suits.
+                            try expect(count == 1 || i != failedLast, "\(name()): \(id) failed and was drawn again at once")
+                            // (c) A try that failed for now leaves the bag as it was.
+                            let after = Visualizer.bag(after: how, stored: stored, drawn: pick.seen)
+                            if how == .notNow { try expectEqual(after, stored, "\(name()): a try that failed for now changed the bag") }
+                            stored = after
+                            passed = Visualizer.passed(after: how, piece: id, passed: passed, rows: rows, reverent: reverent)
+                            failedLast = how == .shown ? -1 : i
+                            lastTry[i] = k
+                            if how == .shown { lastShown[i] = k }
+                            for j in 0..<count {
+                                // Every piece, failing or not, keeps being tried: a file or a link can come back.
+                                // k - lastTry[j] - 1 is the number of tries the others had since this piece's last one.
+                                try expect(k - lastTry[j] - 1 <= wait, "\(name()): the others had \(k - lastTry[j] - 1) tries since \(ids[j]) was last tried (limit \(wait))")
+                                // (a) A piece that works is shown.
+                                if eventually[j] {
+                                    try expect(k - lastShown[j] <= gap, "\(name()): \(ids[j]) works and was not shown for \(k - lastShown[j]) tries (limit \(gap))")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    try expectEqual(runs, (6 * 4 + 36 * 7 + 216 * 18) * 10 + 1296 * 9 * 4, "the number of arrangements run")
 }
 
 func visualizerModesCycle() throws {
@@ -6678,6 +6894,7 @@ let tests: [(String, () throws -> Void)] = [
     ("visualizerPicksByTheHalfHour", visualizerPicksByTheHalfHour),
     ("visualizerShuffleBagShowsEveryPiece", visualizerShuffleBagShowsEveryPiece),
     ("Visualizer: a try that failed for now does not spend a piece", visualizerBagKeepsAPieceThatFailedForNow),
+    ("Visualizer: no arrangement of failing pieces shuts a working piece out", visualizerNoArrangementShutsAPieceOut),
     ("visualizerModesCycle", visualizerModesCycle),
     ("scheduleCacheKeepsOneMonthWithItsTag", scheduleCacheKeepsOneMonthWithItsTag),
     ("Remote: a swipe is told from a press", remoteGestureTellsASwipeFromAPress),

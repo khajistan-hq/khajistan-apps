@@ -26,6 +26,8 @@ struct ReadingReaderView: View {
     @State private var map: [Int]?
     @State private var position = 1
     @State private var shown: UIImage?
+    /// When the server's answer for the page on screen runs out.
+    @State private var shownUntil: Date?
     @State private var phase: Phase = .loading
     @State private var zoom: CGFloat = 1
     @State private var pan: CGSize = .zero
@@ -157,6 +159,25 @@ struct ReadingReaderView: View {
             else if now == .page && !bandShown { bandShown = true; wake() }
         }
         .task { await open() }
+        // A page belongs to the account it was allowed to, for as long as the server's answer
+        // lasts: on sign-in, sign-out or the answer running out it is taken down and asked for again.
+        .onChange(of: model.auth.accessGeneration) { _, _ in
+            blockedFrom = nil
+            show(position)
+        }
+        .task(id: shownUntil) {
+            guard let until = shownUntil else { return }
+            try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+            // The page, its zoom and its place stay up while the server is asked again. Only a
+            // refusal takes it down; with no answer it is asked again every half minute.
+            while !Task.isCancelled {
+                let allowed = await renewShown()
+                guard !Task.isCancelled else { return }
+                if allowed == true { shownUntil = shownDeadline() ?? Date().addingTimeInterval(60); return }
+                if allowed == false { show(position); return }
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
         .onDisappear {
             loadTask?.cancel()
             hideTask?.cancel()
@@ -460,8 +481,17 @@ struct ReadingReaderView: View {
         show(startPage)
     }
 
+    private func renewShown() async -> Bool? {
+        await store.renew(issue, stored: RRPageMap.stored(position, map: map))
+    }
+
+    private func shownDeadline() -> Date? {
+        store.pageDeadline(issue, stored: RRPageMap.stored(position, map: map))
+    }
+
     private func show(_ target: Int) {
         loadTask?.cancel()
+        shownUntil = nil
         position = min(max(1, target), pages)
         var instant = Transaction()
         instant.disablesAnimations = true
@@ -480,18 +510,21 @@ struct ReadingReaderView: View {
         // clears the old page, so a number is never shown over the page before it.
         if let held = store.heldPage(issue, stored: stored) {
             shown = held
+            shownUntil = store.pageDeadline(issue, stored: stored)
             phase = .page
             prefetchAround(at)
             return
         }
         shown = nil
         phase = .loading
+        let access = model.auth.accessGeneration
         loadTask = Task {
             let result = await store.page(issue, stored: stored)
-            guard !Task.isCancelled, position == at else { return }
+            guard !Task.isCancelled, position == at, access == model.auth.accessGeneration else { return }
             switch result {
             case .image(let image):
                 shown = image
+                shownUntil = store.pageDeadline(issue, stored: stored)
                 phase = .page
                 if let blocked = blockedFrom, at >= blocked { blockedFrom = nil }
                 prefetchAround(at)
@@ -623,7 +656,8 @@ private struct StripThumb: View {
             }
         }
         .accessibilityHidden(true)
-        .task(id: "\(stored)|\(curtained)") {
+        .onChange(of: model.auth.accessGeneration) { _, _ in image = nil }
+        .task(id: "\(stored)|\(curtained)|\(model.auth.accessGeneration)") {
             image = curtained ? nil : await model.reading.thumbnail(issue, stored: stored)
         }
     }

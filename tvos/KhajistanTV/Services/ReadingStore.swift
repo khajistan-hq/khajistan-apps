@@ -653,8 +653,6 @@ final class ReadingStore {
         let task = inflight[key] ?? Task { await self.load(path: path, key: key, token: token, access: access, priority: priority) }
         inflight[key] = task
         let result = await task.value
-        // A page asked for by one account is never handed to the next one.
-        guard access == auth.accessGeneration else { return .outcome(.unavailable) }
         inflight[key] = nil
         return result
     }
@@ -690,12 +688,12 @@ final class ReadingStore {
     /// Asks the server about a stretch of pages in one call, so the turns that follow need no
     /// round trip for their answer. Pages already answered are skipped.
     func signAhead(_ issue: RRIssue, stored: [Int]) async {
+        let access = auth.accessGeneration
         let token = try? await auth.validAccessToken()
         let now = Date()
         let wanted = stored.map { endpoint(issue, page: $0) }
             .filter { answers[Self.pageKey($0, token: token)].map { $0.until <= now } ?? true }
         guard !wanted.isEmpty else { return }
-        let access = auth.accessGeneration
         guard let (data, response) = try? await SupabaseRoute.data(for: RRAPI.batchRequest(paths: wanted, size: "full", accessToken: token), session: urlSession),
               (response as? HTTPURLResponse)?.statusCode == 200, access == auth.accessGeneration else { return }
         let answered = Date()
@@ -713,11 +711,11 @@ final class ReadingStore {
     /// Asks the page server about a run of pages at the small size, in one call. Only what it
     /// answers is used; nothing is fetched for a page it refuses.
     func signThumbnails(_ issue: RRIssue, stored: [Int]) async {
+        let access = auth.accessGeneration
         let token = try? await auth.validAccessToken()
         let now = Date()
         let wanted = stored.map { endpoint(issue, page: $0) }
             .filter { thumbAnswers[Self.pageKey($0, token: token)].map { $0.until <= now } ?? true }
-        let access = auth.accessGeneration
         for chunk in stride(from: 0, to: wanted.count, by: RRAPI.batchLimit).map({ Array(wanted[$0..<min($0 + RRAPI.batchLimit, wanted.count)]) }) {
             guard let (data, response) = try? await SupabaseRoute.data(for: RRAPI.batchRequest(paths: chunk, size: "sm", accessToken: token), session: urlSession),
                   (response as? HTTPURLResponse)?.statusCode == 200, access == auth.accessGeneration else { return }

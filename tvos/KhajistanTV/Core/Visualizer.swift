@@ -58,6 +58,20 @@ enum VisualizerMode: String, Sendable {
     }
 }
 
+/// How a try at a piece ended (VisualizerPlayer.play).
+enum VisualizerOutcome: Equatable, Sendable {
+    /// On screen.
+    case shown
+    /// The file itself would not play: the bag moves past it.
+    case broken
+    /// Nothing wrong with the piece: no sign-in, a refused link, a timeout, the network.
+    case notNow
+    /// Another run took over; this one counts nothing.
+    case superseded
+
+    var countsAsSeen: Bool { self == .shown || self == .broken }
+}
+
 enum Visualizer {
     static let path = "/data/khajistan-tv/visualizers.json"
     /// One picture per 30 minutes of the wall clock, the site's VIS_BLOCK_MS.
@@ -90,24 +104,69 @@ enum Visualizer {
     static let seenKey = "kj-visualizer-seen"
     /// Nature (religious channels) keeps its own bag, so a Nature draw does not reset the other one.
     static func seenKey(reverent: Bool) -> String { reverent ? seenKey + "-nature" : seenKey }
-    static func draw(_ rows: [VisualizerPiece], reverent: Bool, seen: [String], roll: Double, startRoll: Double)
+    /// `passed` are the pieces tried since a piece last played, none of which played (`passed(after:)`).
+    /// None is drawn while another piece is left to try, at a refill too: with two pieces, one refused
+    /// every time, the other is the one drawn. A list that names every piece rules nothing out (one
+    /// piece only).
+    static func draw(_ rows: [VisualizerPiece], reverent: Bool, seen: [String], passed: [String] = [], roll: Double, startRoll: Double)
         -> (piece: VisualizerPiece, offset: TimeInterval, play: TimeInterval, seen: [String])? {
         // Owner, 2026-11-26: every piece on a sound channel, only Nature on a religious one.
         let suited = rows.filter { !reverent || $0.reverent == true }
         guard !suited.isEmpty else { return nil }
-        var fresh = suited.filter { !seen.contains($0.id) }
+        let open = suited.filter { !passed.contains($0.id) }
+        let pool = open.isEmpty ? suited : open
+        var fresh = pool.filter { !seen.contains($0.id) }
         var bag = seen
         if fresh.isEmpty {
             bag = []
             // Never the piece just shown when another exists; a list of one piece (or one id) repeats it.
-            let others = suited.filter { $0.id != seen.last }
-            fresh = others.isEmpty ? suited : others
+            let others = pool.filter { $0.id != seen.last }
+            fresh = others.isEmpty ? pool : others
         }
         let piece = fresh[min(fresh.count - 1, Int(roll * Double(fresh.count)))]
         let room = max(0, piece.seconds - 60)
         let offset = room * min(max(startRoll, 0), 0.999)
         let play = min(block, piece.seconds - offset)
         return (piece, offset, play, bag + [piece.id])
+    }
+
+    /// The bag to store after a try at a piece. Only a piece that played, or whose file is broken, is
+    /// spent; a try that failed for now (no sign-in, a refused link, a timeout, the network) leaves the
+    /// bag as it was. `drawn` is `draw`'s `seen`.
+    static func bag(after outcome: VisualizerOutcome, stored: [String], drawn: [String]) -> [String] {
+        outcome.countsAsSeen ? drawn : stored
+    }
+
+    /// The `passed` list after a try, as VisualizerPlayer.run keeps it: the pieces tried since a piece last
+    /// played. `draw` takes none of them while another piece is left, so a piece that failed is never the
+    /// next one drawn. A piece that played empties the list. A try that failed, for now or for good (a
+    /// broken file is spent in the bag as well), adds its piece; when that names every suited piece, each
+    /// has had a try and the list starts again with this piece alone.
+    /// No arrangement of failures keeps a piece out for good (PR 156 review, rounds 2 to 4, found three
+    /// under the earlier rules). In a row of failed tries no piece is tried again before every other
+    /// piece has been, and the list starts again without the pieces that waited. A piece that plays
+    /// empties the list, and the bag lets each piece play once a round. The core tests run every
+    /// arrangement of up to four pieces (`visualizerNoArrangementShutsAPieceOut`).
+    static func passed(after outcome: VisualizerOutcome, piece: String, passed: [String], rows: [VisualizerPiece], reverent: Bool) -> [String] {
+        switch outcome {
+        case .shown: return []
+        case .superseded: return passed
+        case .broken, .notNow:
+            let tried = passed.contains(piece) ? passed : passed + [piece]
+            let suited = rows.filter { !reverent || $0.reverent == true }
+            return suited.allSatisfy { tried.contains($0.id) } ? [piece] : tried
+        }
+    }
+
+    /// How a file that failed to open is counted: the network, or a refusal, may pass (`notNow`);
+    /// anything else is the file's own fault (`broken`). The underlying errors are read too.
+    static func outcome(ofFailure error: Error?) -> VisualizerOutcome {
+        var next = error.map { $0 as NSError }
+        while let cause = next {
+            if cause.domain == NSURLErrorDomain || SupabaseRoute.refusalCodes.contains(cause.code) { return .notNow }
+            next = cause.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return .broken
     }
 
     /// Where the picture is joined: the clock's seconds, round the piece's length.

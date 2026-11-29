@@ -193,8 +193,6 @@ final class AppModel {
         case "account": self.section = .account
         default: self.section = .receiver
         }
-        // No page a signed-in reader opened stays on the device once the session ends.
-        auth.onSessionEnd = { Task.detached(priority: .utility) { RRPageDisk.purge() } }
         _ = auth.observeAccess { [weak self] in self?.stopFilmAway() }
         auth.onPreviewPasswordChange = { [weak self] in
             self?.reading.previewCredentialDidChange()

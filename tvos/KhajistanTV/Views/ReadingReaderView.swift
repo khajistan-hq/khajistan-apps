@@ -168,7 +168,15 @@ struct ReadingReaderView: View {
         .task(id: shownUntil) {
             guard let until = shownUntil else { return }
             try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
-            if !Task.isCancelled { show(position) }
+            // The page, its zoom and its place stay up while the server is asked again. Only a
+            // refusal takes it down; with no answer it is asked again every half minute.
+            while !Task.isCancelled {
+                let allowed = await renewShown()
+                guard !Task.isCancelled else { return }
+                if allowed == true { shownUntil = shownDeadline() ?? Date().addingTimeInterval(60); return }
+                if allowed == false { show(position); return }
+                try? await Task.sleep(for: .seconds(30))
+            }
         }
         .onDisappear {
             loadTask?.cancel()
@@ -471,6 +479,14 @@ struct ReadingReaderView: View {
         map = resolved.map
         flags = await own.merging(await card) { first, _ in first }
         show(startPage)
+    }
+
+    private func renewShown() async -> Bool? {
+        await store.renew(issue, stored: RRPageMap.stored(position, map: map))
+    }
+
+    private func shownDeadline() -> Date? {
+        store.pageDeadline(issue, stored: RRPageMap.stored(position, map: map))
     }
 
     private func show(_ target: Int) {

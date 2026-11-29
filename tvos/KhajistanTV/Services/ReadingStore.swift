@@ -664,6 +664,21 @@ final class ReadingStore {
         answers[Self.pageKey(endpoint(issue, page: stored), token: auth.session?.accessToken)]?.until
     }
 
+    /// Asks the server again about a page on screen, whatever the device's clock says of the
+    /// answer held. True: still allowed. False: refused, and the page comes down. Nil: no answer
+    /// (the network, a fault, another account by now), so the page stays and the reader asks later.
+    func renew(_ issue: RRIssue, stored: Int) async -> Bool? {
+        let access = auth.accessGeneration
+        let token = try? await auth.validAccessToken()
+        let path = endpoint(issue, page: stored)
+        guard let answer = await sign(path, token: token), access == auth.accessGeneration else { return nil }
+        let outcome = RRPageOutcome.decide(answer)
+        if outcome == .unavailable { return nil }
+        answers[Self.pageKey(path, token: token)] = answer.reuseFor.map { (answer, Date().addingTimeInterval($0)) }
+        if case .page = outcome { return true }
+        return false
+    }
+
     /// The page at once, when it was allowed to this viewer within the answer's lifetime and its
     /// picture is in memory. Nothing is fetched.
     func heldPage(_ issue: RRIssue, stored: Int) -> UIImage? {

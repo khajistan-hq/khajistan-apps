@@ -129,7 +129,15 @@ struct ReadingReaderScreen: View {
         .task(id: shownUntil) {
             guard let until = shownUntil else { return }
             try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
-            if !Task.isCancelled { show(position, alone: single) }
+            // The page, its zoom and its place stay up while the server is asked again. Only a
+            // refusal takes it down; with no answer it is asked again every half minute.
+            while !Task.isCancelled {
+                let allowed = await renewShown()
+                guard !Task.isCancelled else { return }
+                if allowed == true { shownUntil = shownDeadline() ?? Date().addingTimeInterval(60); return }
+                if allowed == false { show(position, alone: single); return }
+                try? await Task.sleep(for: .seconds(30))
+            }
         }
         .onDisappear {
             loadTask?.cancel()
@@ -579,6 +587,25 @@ struct ReadingReaderScreen: View {
     }
 
     private func earlier(_ a: Date?, _ b: Date?) -> Date? { [a, b].compactMap { $0 }.min() }
+
+    /// The pages on screen: one, or the two of a spread.
+    private var shownStored: [Int] {
+        (companion == nil ? [position] : [position, position + 1]).map { RRPageMap.stored($0, map: map) }
+    }
+
+    /// A refusal of either page of a spread counts; so does a page that got no answer.
+    private func renewShown() async -> Bool? {
+        var all: Bool? = true
+        for stored in shownStored {
+            guard let allowed = await store.renew(issue, stored: stored) else { all = nil; continue }
+            if !allowed { return false }
+        }
+        return all
+    }
+
+    private func shownDeadline() -> Date? {
+        shownStored.map { store.pageDeadline(issue, stored: $0) }.reduce(nil, earlier)
+    }
 
     /// The facing page of a spread. Asked of the page server as any page is, and never past a
     /// gate already met or behind a curtain: a page that will not join is read on its own instead.

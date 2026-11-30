@@ -48,10 +48,11 @@ final class RRProtectedPageCache: @unchecked Sendable {
             var directory = folder
             var values = URLResourceValues(); values.isExcludedFromBackup = true
             try directory.setResourceValues(values)
-            try sealed.write(to: file(path), options: .atomic)
             #if os(iOS) || os(tvOS)
-            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                                                 ofItemAtPath: file(path).path)
+            // Protection is part of the atomic write, so no entry ever exists without it.
+            try sealed.write(to: file(path), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try sealed.write(to: file(path), options: .atomic)
             #endif
             trimLocked(now: now)
             return FileManager.default.fileExists(atPath: file(path).path)

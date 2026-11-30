@@ -9,6 +9,7 @@ struct OfflineFilmLibraryView: View {
     @Environment(\.palette) private var palette
     @State private var playing: OfflineProtectedPlayback?
     @State private var opening: UUID?
+    @State private var openTask: Task<Void, Never>?
     @State private var message: String?
 
     var body: some View {
@@ -49,6 +50,10 @@ struct OfflineFilmLibraryView: View {
             .onAppear { playback.player.play() }
             .onDisappear { playback.stop() }
         }
+        // The runtime stops a film whose row stops being ready; its player closes with it.
+        .onChange(of: runtime.playingRecordID) { _, now in if now == nil { playing = nil } }
+        // Done while a film is still opening cancels the opening, so no player is left running.
+        .onDisappear { openTask?.cancel(); openTask = nil }
     }
 
     private func action(_ work: () throws -> Void) {
@@ -59,10 +64,11 @@ struct OfflineFilmLibraryView: View {
     private func play(_ row: OfflineFilmLibraryRecord) {
         guard opening == nil else { return }
         opening = row.id; message = nil
-        Task {
+        openTask = Task {
             defer { opening = nil }
             do {
                 let playback = try await runtime.play(row.id)
+                guard !Task.isCancelled else { playback.stop(); return }
                 playback.onFailure = { error in message = safeMessage(error); playing = nil }
                 playing = playback
             } catch { message = safeMessage(error) }

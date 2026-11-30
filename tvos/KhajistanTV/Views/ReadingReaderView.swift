@@ -130,7 +130,8 @@ struct ReadingReaderView: View {
         .onMoveCommand { direction in
             // On the strip the focus engine walks the pages; the reader leaves it alone.
             if case .thumb = focus { return }
-            if zoomed {
+            // While a renewed page reloads there is nothing to pan over: the arrows turn pages.
+            if zoomed, shown != nil {
                 panBy(direction)
                 return
             }
@@ -597,8 +598,6 @@ struct ReadingReaderView: View {
     /// The remote moves the page under the screen by a third of the screen: right shows what lies
     /// to the right, and the page stops at its edge.
     private func panBy(_ direction: MoveCommandDirection) {
-        // While a renewed page reloads there is nothing to pan over; the kept pan waits for it.
-        guard shown != nil else { return }
         var next = pan
         let stepX = screen.width / 3, stepY = screen.height / 3
         switch direction {

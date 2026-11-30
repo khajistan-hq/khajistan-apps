@@ -52,7 +52,9 @@ enum MediaFilePolicy {
         let tag = String(decoding: bytes.dropFirst(4).prefix(4), as: UTF8.self)
         // A HEIC or AVIF photo is an ISO box file too; its major brand says it is a still image.
         let brand = String(decoding: bytes.dropFirst(8).prefix(4), as: UTF8.self)
-        if tag == "ftyp", stillImageBrands.contains(brand) { return true }
+        // ...unless a movie box follows in what was read: the brand alone is the file's own word.
+        if tag == "ftyp", stillImageBrands.contains(brand),
+           bytes.range(of: Data("moov".utf8)) == nil, bytes.range(of: Data("mdat".utf8)) == nil { return true }
         if ["ftyp", "moov", "mdat", "wide"].contains(tag) { return false }
         if bytes.starts(with: [0x1a, 0x45, 0xdf, 0xa3]) || bytes.starts(with: [0, 0, 1, 0xba]) { return false }
         if bytes.starts(with: Data("FLV".utf8)) { return false }

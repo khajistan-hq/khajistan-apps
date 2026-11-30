@@ -464,4 +464,18 @@ final class OfflineLibraryTests: XCTestCase {
         _ = try await library.download(film: "film")
         XCTAssertEqual(try row().phase, .downloading, "restore finished, so downloads work")
     }
+
+    /// The film is removed and saved again, with the same grant, while the check is in flight.
+    func testRevocationFindsAFilmSavedAgainWhileTheAnswerWasAwaited() async throws {
+        let saved = try await ready()
+        provider.answer = [saved.grant.entitlementID: false]
+        provider.beforeAnswer = { [unowned self] in
+            let old = try XCTUnwrap(try self.store.all().first)
+            try self.store.remove(old)
+            try self.store.insert(OfflineFilmLibraryRecord(id: UUID(), grant: old.grant, keyIdentifier: old.keyIdentifier,
+                                                           title: old.title, phase: .downloading, taskIdentifier: nil, packagePath: nil))
+        }
+        try await library.reconcile()
+        XCTAssertEqual(try library.records(), [], "the revoked film is removed though its row is new")
+    }
 }

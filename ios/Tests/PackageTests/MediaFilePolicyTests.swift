@@ -33,6 +33,8 @@ final class MediaFilePolicyTests: XCTestCase {
         for brand in ["heic", "heix", "mif1", "avif"] {
             XCTAssertTrue(MediaFilePolicy.hasExportableHeader(Data([0, 0, 0, 24] + Array("ftyp\(brand)".utf8)), extension: "heic"), brand)
         }
+        let relabelled = Data([0, 0, 0, 24] + Array("ftypmif1".utf8) + [0, 0, 0, 0] + Array("mif1".utf8) + [0, 0, 0, 8] + Array("moov".utf8))
+        XCTAssertFalse(MediaFilePolicy.hasExportableHeader(relabelled, extension: "heic"), "a movie box under a photo brand")
         for brand in ["isom", "mp42", "qt  ", "M4V "] {
             XCTAssertFalse(MediaFilePolicy.hasExportableHeader(Data([0, 0, 0, 24] + Array("ftyp\(brand)".utf8)), extension: "jpg"), brand)
         }

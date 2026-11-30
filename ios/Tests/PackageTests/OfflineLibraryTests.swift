@@ -403,4 +403,49 @@ final class OfflineLibraryTests: XCTestCase {
         transport.locked = false; try await library.restore()
         XCTAssertEqual(try row().phase, .ready)
     }
+
+    private func restart() throws {
+        library.stop(); session = OfflineFilmLibrarySession()
+        store = try OfflineFilmCatalogue(folder: folder.appendingPathComponent("index"), account: "account-a",
+                                         device: device, key: key, session: session)
+        transport = FixtureTransport(); makeLibrary()
+    }
+
+    func testFailedRemovalOnRestartKeepsTombstoneAndStillRestores() async throws {
+        let saved = try await ready()
+        transport.deleteFails = true
+        XCTAssertThrowsError(try library.remove(saved.id))
+        try restart(); transport.deleteFails = true
+        var reported: Error?
+        library.onError = { reported = $0 }
+        try await library.restore()
+        XCTAssertEqual(try row().phase, .removing, "the tombstone stays for the next try")
+        XCTAssertNotNil(reported, "the cleanup error is reported")
+        transport.deleteFails = false
+        try library.remove(saved.id)
+        XCTAssertEqual(try library.records(), [])
+    }
+
+    func testRestartFinishesVerifyingRowWhoseKeyCallbackWasMissed() async throws {
+        _ = try await library.download(film: "film")
+        let saved = try row()
+        transport.emit(saved, .destination(try package()))
+        transport.emit(saved, .completed)
+        await settle { (try? self.row().mediaVerified) == true }
+        XCTAssertEqual(try row().phase, .verifying)
+        try restart(); try await library.restore()
+        await settle { (try? self.library.records().first?.phase) == .ready }
+        XCTAssertEqual(try row().phase, .ready)
+    }
+
+    func testRestartLeavesVerifyingRowWithoutAKeyUnready() async throws {
+        _ = try await library.download(film: "film")
+        let saved = try row()
+        transport.emit(saved, .destination(try package()))
+        transport.emit(saved, .completed)
+        await settle { (try? self.row().mediaVerified) == true }
+        try restart(); transport.keyAvailable = false; try await library.restore()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertNotEqual(try row().phase, .ready)
+    }
 }

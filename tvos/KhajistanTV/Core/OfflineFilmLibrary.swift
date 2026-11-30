@@ -99,8 +99,12 @@ final class OfflineFilmLibrary {
         try check()
         for row in try catalogue.all() {
             if row.phase == .removing {
-                if !active.contains(row.operation) { _ = try catalogue.update(row) { $0.taskIdentifier = nil } }
-                try remove(row.id)
+                // A cleanup that fails keeps its tombstone for the next try; the other rows still restore.
+                do {
+                    if !active.contains(row.operation) { _ = try catalogue.update(row) { $0.taskIdentifier = nil } }
+                    try remove(row.id)
+                } catch OfflineFilmError.deviceLocked { throw OfflineFilmError.deviceLocked }
+                catch { try check(); onError?(error) }
             } else if row.phase == .ready {
                 do {
                     guard try transport.hasUsableKey(row), let path = row.packagePath else { throw OfflineFilmError.missingKey }
@@ -110,6 +114,10 @@ final class OfflineFilmLibrary {
                 } catch OfflineFilmError.deviceLocked { throw OfflineFilmError.deviceLocked }
                 catch { try check(); fail(row.operation) }
             } else if row.phase == .verifying, row.packagePath != nil {
+                // The key's callback can be missed on a locked relaunch, as in the branch below.
+                if !row.keyPersisted, try transport.hasUsableKey(row) {
+                    _ = try catalogue.update(row) { $0.keyPersisted = true }
+                }
                 verify(row.operation)
             } else if (row.phase == .downloading || row.phase == .paused), row.packagePath != nil,
                       !active.contains(row.operation) {
@@ -235,7 +243,8 @@ final class OfflineFilmLibrary {
         for old in before where answer[old.grant.entitlementID] == false {
             do { try transport.markRevoked(old) } catch { cleanupError = cleanupError ?? error }
             do {
-                if let current = try catalogue.all().first(where: { $0.id == old.id && $0.operation == old.operation }) {
+                // By entitlement: the row may have been rebound to a new operation while the answer was awaited.
+                if let current = try catalogue.all().first(where: { $0.grant.entitlementID == old.grant.entitlementID }) {
                     try remove(current.id)
                 }
             } catch { cleanupError = cleanupError ?? error }

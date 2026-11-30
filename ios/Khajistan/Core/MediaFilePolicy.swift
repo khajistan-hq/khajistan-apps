@@ -12,6 +12,15 @@ enum MediaFilePolicy {
 
     private static let stillImageBrands: Set<String> = ["heic", "heix", "mif1", "avif"]
 
+    /// The four-letter type of the box that follows the leading ftyp box, if it was read.
+    private static func boxAfterFtyp(_ bytes: Data) -> String? {
+        let header = Array(bytes.prefix(4))
+        guard header.count == 4 else { return nil }
+        let size = header.reduce(0) { $0 << 8 | Int($1) }
+        guard size >= 8, bytes.count >= size + 8 else { return nil }
+        return String(decoding: bytes.dropFirst(size + 4).prefix(4), as: UTF8.self)
+    }
+
     static func isMediaURL(_ url: URL) -> Bool {
         let host = url.host?.lowercased() ?? ""
         let path = url.path.lowercased()
@@ -52,9 +61,10 @@ enum MediaFilePolicy {
         let tag = String(decoding: bytes.dropFirst(4).prefix(4), as: UTF8.self)
         // A HEIC or AVIF photo is an ISO box file too; its major brand says it is a still image.
         let brand = String(decoding: bytes.dropFirst(8).prefix(4), as: UTF8.self)
-        // ...unless a movie box follows in what was read: the brand alone is the file's own word.
-        if tag == "ftyp", stillImageBrands.contains(brand),
-           bytes.range(of: Data("moov".utf8)) == nil, bytes.range(of: Data("mdat".utf8)) == nil { return true }
+        // The brand alone is the file's own word, so the box after ftyp must be a still image's
+        // meta. A video puts moov, mdat, free or wide there. (A photo's mdat can sit inside the
+        // first 512 bytes, so its presence says nothing.)
+        if tag == "ftyp", stillImageBrands.contains(brand), boxAfterFtyp(bytes) == "meta" { return true }
         if ["ftyp", "moov", "mdat", "wide"].contains(tag) { return false }
         if bytes.starts(with: [0x1a, 0x45, 0xdf, 0xa3]) || bytes.starts(with: [0, 0, 1, 0xba]) { return false }
         if bytes.starts(with: Data("FLV".utf8)) { return false }

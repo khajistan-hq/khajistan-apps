@@ -10,6 +10,8 @@ enum MediaFilePolicy {
         "m3u8", "m3u", "mpd", "movpkg", "m4s", "key", "ckc", "spc", "flv", "ogv"
     ]
 
+    private static let stillImageBrands: Set<String> = ["heic", "heix", "mif1", "avif"]
+
     static func isMediaURL(_ url: URL) -> Bool {
         let host = url.host?.lowercased() ?? ""
         let path = url.path.lowercased()
@@ -48,11 +50,16 @@ enum MediaFilePolicy {
         guard !mediaExtensions.contains(ext.lowercased()) else { return false }
         // ISO base media/QuickTime, Matroska/WebM, AVI, MPEG PS/TS and FLV.
         let tag = String(decoding: bytes.dropFirst(4).prefix(4), as: UTF8.self)
+        // A HEIC or AVIF photo is an ISO box file too; its major brand says it is a still image.
+        let brand = String(decoding: bytes.dropFirst(8).prefix(4), as: UTF8.self)
+        if tag == "ftyp", stillImageBrands.contains(brand) { return true }
         if ["ftyp", "moov", "mdat", "wide"].contains(tag) { return false }
         if bytes.starts(with: [0x1a, 0x45, 0xdf, 0xa3]) || bytes.starts(with: [0, 0, 1, 0xba]) { return false }
         if bytes.starts(with: Data("FLV".utf8)) { return false }
         if bytes.starts(with: Data("RIFF".utf8)), String(decoding: bytes.dropFirst(8).prefix(4), as: UTF8.self) == "AVI " { return false }
         if bytes.count > 188, bytes[bytes.startIndex] == 0x47, bytes[bytes.startIndex + 188] == 0x47 { return false }
+        // M2TS: 192-byte packets, a 4-byte timestamp before each sync byte.
+        if bytes.count > 196, bytes[bytes.startIndex + 4] == 0x47, bytes[bytes.startIndex + 196] == 0x47 { return false }
         let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("#EXTM3U") || text.contains("<MPD") { return false }
         return true

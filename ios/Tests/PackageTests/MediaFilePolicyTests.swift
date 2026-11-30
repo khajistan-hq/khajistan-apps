@@ -29,6 +29,22 @@ final class MediaFilePolicyTests: XCTestCase {
         XCTAssertTrue(MediaFilePolicy.hasExportableHeader(Data("%PDF-1.7".utf8), extension: "PDF"))
     }
 
+    func testStillImagesInAnIsoBoxAreKeptAndVideoIsNot() {
+        for brand in ["heic", "heix", "mif1", "avif"] {
+            XCTAssertTrue(MediaFilePolicy.hasExportableHeader(Data([0, 0, 0, 24] + Array("ftyp\(brand)".utf8)), extension: "heic"), brand)
+        }
+        for brand in ["isom", "mp42", "qt  ", "M4V "] {
+            XCTAssertFalse(MediaFilePolicy.hasExportableHeader(Data([0, 0, 0, 24] + Array("ftyp\(brand)".utf8)), extension: "jpg"), brand)
+        }
+    }
+
+    func testM2tsWithFourByteTimestampsIsBlocked() {
+        var m2ts = Data(count: 400); m2ts[4] = 0x47; m2ts[196] = 0x47
+        XCTAssertFalse(MediaFilePolicy.hasExportableHeader(m2ts, extension: "bin"))
+        var plain = Data(count: 400); plain[4] = 0x47
+        XCTAssertTrue(MediaFilePolicy.hasExportableHeader(plain, extension: "bin"), "one 0x47 alone is not a stream")
+    }
+
     func testActualOldFilesAndSymlinks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

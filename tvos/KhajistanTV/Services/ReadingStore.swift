@@ -674,7 +674,8 @@ final class ReadingStore {
         return held.permission
     }
 
-    private func load(path: String, key: String, token: String?, generation: UUID, priority: TaskPriority) async -> RRPageResult {
+    private func load(path: String, key requested: String, token: String?, generation: UUID, priority: TaskPriority) async -> RRPageResult {
+        var key = requested
         var answer: RRPageAnswer?
         if let held = answers[key], held.permission.permits(generation: auth.accessGeneration) { answer = held.answer }
         if answer == nil {
@@ -682,6 +683,8 @@ final class ReadingStore {
             if answer?.status == 404, let twin = RRPath.fourDigitTwin(of: path), let retry = await sign(twin.path, token: token), retry.status == 200 {
                 pad4.insert(twin.slug)
                 answer = retry
+                // endpoint() now names the twin, so the reader looks the permission up under it.
+                key = Self.pageKey(twin.path, generation: generation)
             }
             guard isCurrent(generation) else { return .outcome(.unavailable) }
             if let answer, let life = answer.reuseFor {
@@ -794,6 +797,15 @@ enum RRPageDisk {
     private static func cache() -> RRProtectedPageCache? {
         lock.lock(); defer { lock.unlock() }
         if let held { return held }
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        // Only discard the old app-owned, hashed JPEG performance cache. Never original scans.
+        // First, so the unencrypted pages go even when the key below cannot be set up.
+        let old = base.appendingPathComponent("ReadingRoomPages", isDirectory: true)
+        if let files = try? FileManager.default.contentsOfDirectory(at: old, includingPropertiesForKeys: nil) {
+            for file in files where file.lastPathComponent.range(of: "^[0-9a-f]{64}\\.jpg$", options: .regularExpression) != nil {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
         let account = "reading-room-page-cache-v2"
         let bytes: Data
         if let existing = Keychain.read(account) {
@@ -803,14 +815,6 @@ enum RRPageDisk {
             let key = SymmetricKey(size: .bits256)
             bytes = key.withUnsafeBytes { Data($0) }
             do { try Keychain.write(bytes, account: account) } catch { return nil }
-        }
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        // Only discard the old app-owned, hashed JPEG performance cache. Never original scans.
-        let old = base.appendingPathComponent("ReadingRoomPages", isDirectory: true)
-        if let files = try? FileManager.default.contentsOfDirectory(at: old, includingPropertiesForKeys: nil) {
-            for file in files where file.lastPathComponent.range(of: "^[0-9a-f]{64}\\.jpg$", options: .regularExpression) != nil {
-                try? FileManager.default.removeItem(at: file)
-            }
         }
         let made = RRProtectedPageCache(folder: base.appendingPathComponent("ReadingRoomPages-v2", isDirectory: true),
                                         key: SymmetricKey(data: bytes))

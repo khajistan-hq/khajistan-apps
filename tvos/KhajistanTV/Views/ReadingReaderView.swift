@@ -28,6 +28,8 @@ struct ReadingReaderView: View {
     @State private var position = 1
     @State private var shown: UIImage?
     @State private var shownPermission: RRPagePermission?
+    /// False until open() has the page map and warnings; nothing is shown before them.
+    @State private var opened = false
     @State private var phase: Phase = .loading
     @State private var zoom: CGFloat = 1
     /// Set by the first zoom; the band stops saying "Select to zoom" after it.
@@ -128,7 +130,8 @@ struct ReadingReaderView: View {
         .onMoveCommand { direction in
             // On the strip the focus engine walks the pages; the reader leaves it alone.
             if case .thumb = focus { return }
-            if zoomed {
+            // While a renewed page reloads there is nothing to pan over: the arrows turn pages.
+            if zoomed, shown != nil {
                 panBy(direction)
                 return
             }
@@ -158,24 +161,27 @@ struct ReadingReaderView: View {
         // The band says where you are when the issue opens and over a refusal; turning a page leaves
         // the page alone, as a book does.
         .onChange(of: phase) { _, now in
-            if now != .page && now != .loading { wake() }
+            // A kept zoom belongs to a page: a refusal or curtain in its place shows unzoomed, so
+            // the arrows turn pages and Select works again.
+            if now != .page && now != .loading { zoom = 1; pan = .zero; wake() }
             else if now == .page && !bandShown { bandShown = true; wake() }
         }
         .task { await open() }
         .onChange(of: model.auth.accessGeneration) { _, _ in
             loadTask?.cancel()
             shown = nil; shownPermission = nil; blockedFrom = nil
-            show(position)
+            // Before open() finishes it shows the start page itself, with the map and warnings.
+            if opened { show(position) }
         }
         .task(id: shownPermission?.clockUntil) {
             guard let deadline = shownPermission?.clockUntil else { return }
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard !Task.isCancelled else { return }
-            show(position)
+            show(position, keepView: true)
         }
         .onChange(of: scenePhase) { _, now in
             if now == .active, shownPermission != nil,
-               shownPermission?.permits(generation: model.auth.accessGeneration) != true { show(position) }
+               shownPermission?.permits(generation: model.auth.accessGeneration) != true { show(position, keepView: true) }
         }
         .onDisappear {
             loadTask?.cancel()
@@ -477,18 +483,22 @@ struct ReadingReaderView: View {
         pages = max(resolved.pages, 1)
         map = resolved.map
         flags = await own.merging(await card) { first, _ in first }
+        opened = true
         show(startPage)
     }
 
-    private func show(_ target: Int) {
+    /// keepView: the same page asked again (its permission renewed), so zoom and pan stay.
+    private func show(_ target: Int, keepView: Bool = false) {
         loadTask?.cancel()
         shownPermission = nil
         position = min(max(1, target), pages)
-        var instant = Transaction()
-        instant.disablesAnimations = true
-        withTransaction(instant) {
-            zoom = 1
-            pan = .zero
+        if !keepView {
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                zoom = 1
+                pan = .zero
+            }
         }
         let at = position
         let stored = RRPageMap.stored(at, map: map)

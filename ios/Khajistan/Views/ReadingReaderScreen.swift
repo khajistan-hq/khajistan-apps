@@ -42,6 +42,8 @@ struct ReadingReaderScreen: View {
     @State private var companionTask: Task<Void, Never>?
     /// A facing page shown on its own because it would not join its spread; the next turn pairs again.
     @State private var single = false
+    /// False until open() has the page map and warnings; nothing is shown before them.
+    @State private var opened = false
     @State private var phase: Phase = .loading
     @State private var zoomed = false
     @State private var flags: [String: [String]] = [:]
@@ -125,17 +127,20 @@ struct ReadingReaderScreen: View {
             loadTask?.cancel(); companionTask?.cancel()
             shown = nil; companion = nil; shownPermission = nil; companionPermission = nil
             blockedFrom = nil
-            show(position)
+            // Before open() finishes it shows the start page itself; the end panel stays put.
+            if opened, phase != .end { show(position, alone: single) }
         }
         .task(id: permissionDeadline) {
             guard let deadline = permissionDeadline else { return }
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            guard !Task.isCancelled else { return }
-            show(position)
+            guard !Task.isCancelled, phase != .end else { return }
+            show(position, alone: single)
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active, [shownPermission, companionPermission].compactMap({ $0 })
-                .contains(where: { !$0.permits(generation: model.auth.accessGeneration) }) { show(position) }
+        .onChange(of: scenePhase) { _, now in
+            if now == .active, phase != .end, [shownPermission, companionPermission].compactMap({ $0 })
+                .contains(where: { !$0.permits(generation: model.auth.accessGeneration) }) {
+                show(position, alone: single)
+            }
         }
         .onDisappear {
             loadTask?.cancel()
@@ -506,6 +511,7 @@ struct ReadingReaderScreen: View {
         pages = max(resolved.pages, 1)
         map = resolved.map
         flags = await own.merging(await card) { first, _ in first }
+        opened = true
         show(page)
     }
 
@@ -513,6 +519,7 @@ struct ReadingReaderScreen: View {
     private func openIssue(_ next: RRIssue) async {
         loadTask?.cancel()
         companionTask?.cancel()
+        opened = false
         issue = next
         pages = max(next.pages, 1)
         map = nil
@@ -672,6 +679,8 @@ struct ReadingReaderScreen: View {
                     companionTask?.cancel()
                     shown = nil
                     companion = nil
+                    shownPermission = nil
+                    companionPermission = nil
                     phase = .end
                 }
                 return

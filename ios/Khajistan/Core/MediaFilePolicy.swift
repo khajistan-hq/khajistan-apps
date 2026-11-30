@@ -10,6 +10,17 @@ enum MediaFilePolicy {
         "m3u8", "m3u", "mpd", "movpkg", "m4s", "key", "ckc", "spc", "flv", "ogv"
     ]
 
+    private static let stillImageBrands: Set<String> = ["heic", "heix", "mif1", "avif"]
+
+    /// The four-letter type of the box that follows the leading ftyp box, if it was read.
+    private static func boxAfterFtyp(_ bytes: Data) -> String? {
+        let header = Array(bytes.prefix(4))
+        guard header.count == 4 else { return nil }
+        let size = header.reduce(0) { $0 << 8 | Int($1) }
+        guard size >= 8, bytes.count >= size + 8 else { return nil }
+        return String(decoding: bytes.dropFirst(size + 4).prefix(4), as: UTF8.self)
+    }
+
     static func isMediaURL(_ url: URL) -> Bool {
         let host = url.host?.lowercased() ?? ""
         let path = url.path.lowercased()
@@ -48,11 +59,19 @@ enum MediaFilePolicy {
         guard !mediaExtensions.contains(ext.lowercased()) else { return false }
         // ISO base media/QuickTime, Matroska/WebM, AVI, MPEG PS/TS and FLV.
         let tag = String(decoding: bytes.dropFirst(4).prefix(4), as: UTF8.self)
+        // A HEIC or AVIF photo is an ISO box file too; its major brand says it is a still image.
+        let brand = String(decoding: bytes.dropFirst(8).prefix(4), as: UTF8.self)
+        // The brand alone is the file's own word, so the box after ftyp must be a still image's
+        // meta. A video puts moov, mdat, free or wide there. (A photo's mdat can sit inside the
+        // first 512 bytes, so its presence says nothing.)
+        if tag == "ftyp", stillImageBrands.contains(brand), boxAfterFtyp(bytes) == "meta" { return true }
         if ["ftyp", "moov", "mdat", "wide"].contains(tag) { return false }
         if bytes.starts(with: [0x1a, 0x45, 0xdf, 0xa3]) || bytes.starts(with: [0, 0, 1, 0xba]) { return false }
         if bytes.starts(with: Data("FLV".utf8)) { return false }
         if bytes.starts(with: Data("RIFF".utf8)), String(decoding: bytes.dropFirst(8).prefix(4), as: UTF8.self) == "AVI " { return false }
         if bytes.count > 188, bytes[bytes.startIndex] == 0x47, bytes[bytes.startIndex + 188] == 0x47 { return false }
+        // M2TS: 192-byte packets, a 4-byte timestamp before each sync byte.
+        if bytes.count > 196, bytes[bytes.startIndex + 4] == 0x47, bytes[bytes.startIndex + 196] == 0x47 { return false }
         let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("#EXTM3U") || text.contains("<MPD") { return false }
         return true

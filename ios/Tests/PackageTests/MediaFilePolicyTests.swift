@@ -29,6 +29,34 @@ final class MediaFilePolicyTests: XCTestCase {
         XCTAssertTrue(MediaFilePolicy.hasExportableHeader(Data("%PDF-1.7".utf8), extension: "PDF"))
     }
 
+    func testStillImagesInAnIsoBoxAreKeptAndVideoIsNot() {
+        // The first 512 bytes of real 800x600 photos from Apple's encoder (sips): ftyp, meta, and
+        // an mdat box that starts inside the bytes read (HEIC at 430, AVIF at 325).
+        let heic = Data(base64Encoded: "AAAAJGZ0eXBoZWljAAAAAG1pZjFNaVBybWlhZk1pSEJoZWljAAABhm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAAADnBpdG0AAAAAAAEAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAOZpcHJwAAAAxWlwY28AAAATY29scm5jbHgAAgACAAaAAAAADGNsbGkAywBAAAAAFGlzcGUAAAAAAAADIAAAAlgAAAAJaXJvdAAAAAAQcGl4aQAAAAADCAgIAAAAcWh2Y0MBA3AAAACwAAAAAABa8AD8/fj4AAALA6AAAQAXQAEMAf//A3AAAAMAsAAAAwAAAwBacCShAAEAI0IBAQNwAAADALAAAAMAAAMAWqAGQgCYfLiHuRZVNwICBgCAogABAAlEAcBhcshEU2QAAAAZaXBtYQAAAAAAAAABAAEGgQIDBYaEAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAAboAAAEeAAAAAW1kYXQAAAAAAAABLgAAARooAa+EzQqJIoHHGmFlkkkEEEEQRoF8//y2F/7n7L7S+j7Fv2elHskxrwGhYcAAAAMAAAMBDT5txfzjiovyvzTeCAA=")!
+        let avif = Data(base64Encoded: "AAAAIGZ0eXBhdmlmAAAAAE1pUHJhdmlmbWlhZm1pZjEAAAEhbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAAOcGl0bQAAAAAAAQAAACNpaW5mAAAAAAABAAAAFWluZmUCAAAAAAEAAGF2MDEAAAAAgWlwcnAAAABgaXBjbwAAABNjb2xybmNseAACAAIABoAAAAAMY2xsaQDLAEAAAAAUaXNwZQAAAAAAAAMgAAACWAAAAAlpcm90AAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EEDAAAAAAZaXBtYQAAAAAAAAABAAEGgQIDBYaEAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAAVEAAAB2AAAAAW1kYXQAAAAAAAAAhhIACg4AAAAkzj8rv/8CBAQNCDJiEAGEgAIIIIj0uZS4xkmCqMP+FLdtPOcq9zN3txVf8fVQSZN0UDXEXk9ApW8o7fEktu+YA4pFi50fetKu5d/tmxtn/YqH/lv3xlSM2rHlOC29nR57QkmMfTJ7unhuODb4AdQ=")!
+        XCTAssertTrue(MediaFilePolicy.hasExportableHeader(heic, extension: "heic"), "real HEIC")
+        XCTAssertTrue(MediaFilePolicy.hasExportableHeader(avif, extension: "avif"), "real AVIF")
+        for brand in ["heic", "mif1", "avif"] {
+            let header = Data([0, 0, 0, 16] + Array("ftyp\(brand)".utf8) + [0, 0, 0, 0])
+            XCTAssertTrue(MediaFilePolicy.hasExportableHeader(header + Data([0, 0, 0, 8] + Array("meta".utf8)), extension: "heic"), brand)
+            for box in ["mdat", "moov", "free", "wide"] {
+                XCTAssertFalse(MediaFilePolicy.hasExportableHeader(header + Data([0, 0, 0, 8] + Array(box.utf8)), extension: "heic"), "\(brand) then \(box)")
+            }
+        }
+        let relabelled = Data([0, 0, 0, 24] + Array("ftypmif1".utf8) + [0, 0, 0, 0] + Array("mif1".utf8) + [0, 0, 0, 8] + Array("moov".utf8))
+        XCTAssertFalse(MediaFilePolicy.hasExportableHeader(relabelled, extension: "heic"), "a movie box under a photo brand")
+        for brand in ["isom", "mp42", "qt  ", "M4V "] {
+            XCTAssertFalse(MediaFilePolicy.hasExportableHeader(Data([0, 0, 0, 24] + Array("ftyp\(brand)".utf8)), extension: "jpg"), brand)
+        }
+    }
+
+    func testM2tsWithFourByteTimestampsIsBlocked() {
+        var m2ts = Data(count: 400); m2ts[4] = 0x47; m2ts[196] = 0x47
+        XCTAssertFalse(MediaFilePolicy.hasExportableHeader(m2ts, extension: "bin"))
+        var plain = Data(count: 400); plain[4] = 0x47
+        XCTAssertTrue(MediaFilePolicy.hasExportableHeader(plain, extension: "bin"), "one 0x47 alone is not a stream")
+    }
+
     func testActualOldFilesAndSymlinks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

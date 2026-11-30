@@ -24,6 +24,8 @@ final class OfflineFilmRuntime {
     private let certificate: Data
     private let container: URL
     private var playback: OfflineProtectedPlayback?
+    /// The film playing now, so the screen can close its player when the runtime stops it.
+    var playingRecordID: UUID? { playback?.recordID }
     private var backgroundCompletion: (() -> Void)?
     private var backgroundDrained = false
     private let network = NWPathMonitor()
@@ -144,7 +146,7 @@ final class OfflineFilmRuntime {
                 throw OfflineFilmError.wrongAccount
             }
             return pending
-        } catch { pending.stop(); throw error }
+        } catch { pending.stop(); if playback === pending { playback = nil }; throw error }
     }
 
     func remove(_ id: UUID) throws {

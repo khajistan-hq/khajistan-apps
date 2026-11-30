@@ -88,5 +88,31 @@ final class ControlledProtocol: URLProtocol, @unchecked Sendable {
         _ = try? await denied.value
         precondition(store.session == nil)
         print("PASS: explicit refresh refusal clears account")
+
+        // A sign-in is pending while the old session refreshes; the refusal must not cancel it.
+        try await signIn(store, expired: true)
+        let pendingB = Task { try await store.signIn(email: "b@example.invalid", password: "synthetic") }
+        let signInB = await next()
+        let refused = Task { try await store.validAccessToken() }
+        await next().answer(status: 401)
+        _ = try? await refused.value
+        signInB.answer(user: "b")
+        try await pendingB.value
+        precondition(store.session?.userId == "b", "old refresh refusal cancelled a pending sign-in")
+        print("PASS: old refresh refusal leaves a pending sign-in alone")
+
+        // The old session's refresh answers after a newer sign-in to the same account.
+        try await signIn(store, expired: true)
+        let pendingA = Task { try await store.signIn(email: "a@example.invalid", password: "synthetic") }
+        let signInA = await next()
+        let late = Task { try await store.validAccessToken() }
+        let lateRequest = await next()
+        signInA.answer(user: "a")
+        try await pendingA.value
+        let newest = store.session?.accessToken
+        lateRequest.answer(user: "a")
+        _ = try? await late.value
+        precondition(store.session?.accessToken == newest, "old refresh overwrote a newer sign-in")
+        print("PASS: old refresh cannot overwrite a newer sign-in")
     }
 }

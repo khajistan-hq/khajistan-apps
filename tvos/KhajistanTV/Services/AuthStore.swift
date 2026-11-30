@@ -91,17 +91,19 @@ final class AuthStore {
             throw AuthError.server("Sign in to watch Khajistan TV.")
         }
         if !current.isExpired(at: Date()) { return current.accessToken }
-        if let refresh { return try await refresh.task.value.accessToken }
-        let attempt = operation, id = UUID()
+        // The refresh belongs to the installed session, not to a sign-in that may be pending.
+        let installed = accessGeneration
+        if let refresh { return try await token(from: refresh.task, installed: installed) }
+        let id = UUID()
         let task = Task<Session, Error> { [self] in
             defer { if refresh?.id == id { refresh = nil } }
             let (data, response) = try await urlSession.data(for: AuthAPI.refreshRequest(refreshToken: current.refreshToken))
             // Neither an old success nor an old refusal can overwrite a newer login/logout.
-            guard attempt == operation, session?.userId == current.userId else { throw CancellationError() }
+            guard installed == accessGeneration, session?.userId == current.userId else { throw CancellationError() }
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if code >= 500 || code == 429 || code == 408 { throw AuthStoreError.unavailable }
             if code == 400 || code == 401 || code == 403 {
-                clearSession()
+                dropSession() // a pending sign-in is left to finish
                 throw AuthError.server("Sign in again.")
             }
             guard (200..<300).contains(code), let fresh = try? AuthAPI.session(from: data, now: Date()),
@@ -111,7 +113,14 @@ final class AuthStore {
             return fresh
         }
         refresh = (id, task)
-        return try await task.value.accessToken
+        return try await token(from: task, installed: installed)
+    }
+
+    /// The refreshed token, unless the account changed while it was awaited.
+    private func token(from task: Task<Session, Error>, installed: UUID) async throws -> String {
+        let fresh = try await task.value
+        guard installed == accessGeneration else { throw CancellationError() }
+        return fresh.accessToken
     }
 
     /// An empty password clears it.
@@ -152,12 +161,19 @@ final class AuthStore {
     }
 
     private func replaceSession(_ fresh: Session) {
+        refresh?.task.cancel()
+        refresh = nil
         accessGeneration = UUID()
         session = fresh
     }
 
     private func clearSession() {
         beginOperation()
+        dropSession()
+    }
+
+    /// Ends the installed session without touching a sign-in in flight.
+    private func dropSession() {
         accessGeneration = UUID()
         session = nil
         Keychain.delete(Account.session)

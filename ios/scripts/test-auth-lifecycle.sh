@@ -2,8 +2,11 @@
 # Real AuthStore + AuthAPI, synthetic URLProtocol and process-local persistence only.
 set -eu
 cd "$(dirname "$0")/.."
-OUTPUT_DIR=${KJ_AUTH_TEST_OUTPUT:-/tmp/khajistan-auth-lifecycle}
-mkdir -p "$OUTPUT_DIR"
+# One private directory per run, so two runs never share binaries or a module cache.
+PARENT=${KJ_AUTH_TEST_OUTPUT:-${TMPDIR:-/tmp}}
+mkdir -p "$PARENT"
+OUTPUT_DIR=$(mktemp -d "$PARENT/khajistan-auth-lifecycle.XXXXXX")
+trap 'rm -rf "$OUTPUT_DIR"' EXIT
 for platform in ios tvos; do
     if [ "$platform" = ios ]; then auth=Khajistan/Services/AuthStore.swift
     else auth=../tvos/KhajistanTV/Services/AuthStore.swift; fi

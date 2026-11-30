@@ -115,10 +115,15 @@ final class OfflineFilmLibrary {
                 catch { try check(); fail(row.operation) }
             } else if row.phase == .verifying, row.packagePath != nil {
                 // The key's callback can be missed on a locked relaunch, as in the branch below.
-                if !row.keyPersisted, try transport.hasUsableKey(row) {
-                    _ = try catalogue.update(row) { $0.keyPersisted = true }
-                }
-                verify(row.operation)
+                // A row with no usable key fails; a key that cannot be read fails only this row.
+                do {
+                    if !row.keyPersisted {
+                        guard try transport.hasUsableKey(row) else { fail(row.operation); continue }
+                        _ = try catalogue.update(row) { $0.keyPersisted = true }
+                    }
+                    verify(row.operation)
+                } catch OfflineFilmError.deviceLocked { throw OfflineFilmError.deviceLocked }
+                catch { try check(); fail(row.operation) }
             } else if (row.phase == .downloading || row.phase == .paused), row.packagePath != nil,
                       !active.contains(row.operation) {
                 // A locked-device relaunch can miss the terminal callback. Trust only a new

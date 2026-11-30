@@ -146,7 +146,7 @@ final class OfflineFilmRuntime {
                 throw OfflineFilmError.wrongAccount
             }
             return pending
-        } catch { pending.stop(); throw error }
+        } catch { pending.stop(); if playback === pending { playback = nil }; throw error }
     }
 
     func remove(_ id: UUID) throws {

@@ -134,12 +134,12 @@ struct ReadingReaderScreen: View {
             guard let deadline = permissionDeadline else { return }
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard !Task.isCancelled, phase != .end else { return }
-            show(position, alone: single, keepView: true)
+            show(position, alone: single)
         }
         .onChange(of: scenePhase) { _, now in
             if now == .active, phase != .end, [shownPermission, companionPermission].compactMap({ $0 })
                 .contains(where: { !$0.permits(generation: model.auth.accessGeneration) }) {
-                show(position, alone: single, keepView: true)
+                show(position, alone: single)
             }
         }
         .onDisappear {
@@ -544,15 +544,14 @@ struct ReadingReaderScreen: View {
 
     /// Shows a page, or the spread it sits on. `alone` keeps a facing page that could not join its
     /// spread on its own, so its refusal or curtain is what is read.
-    /// `keepView`: the same page asked again (its permission renewed), so the zoom stays.
-    private func show(_ target: Int, alone: Bool = false, keepView: Bool = false) {
+    private func show(_ target: Int, alone: Bool = false) {
         loadTask?.cancel()
         companionTask?.cancel()
         let clamped = min(max(1, target), pages)
         position = alone ? clamped : spreadStart(clamped)
         single = alone
         sliderPage = Double(position)
-        if !keepView { zoomed = false }
+        zoomed = false
         companion = nil
         companionPermission = nil
         shownPermission = nil

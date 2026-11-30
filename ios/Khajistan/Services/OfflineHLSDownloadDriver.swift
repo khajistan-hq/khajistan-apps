@@ -58,10 +58,7 @@ final class OfflineHLSDownloadDriver: NSObject, OfflineFilmDownloadTransport,
         try check(); try validate(record)
         try asset.validate(allowedHosts: approvedHosts)
         guard record.keyIdentifier == asset.keyIdentifier, bindings[record.operation] == nil else { throw OfflineFilmError.invalidAsset }
-        // The same network limits as the download session: no manifest fetch over cellular either.
-        let media = AVURLAsset(url: asset.manifest, options: [AVURLAssetAllowsCellularAccessKey: false,
-                                                              AVURLAssetAllowsExpensiveNetworkAccessKey: false,
-                                                              AVURLAssetAllowsConstrainedNetworkAccessKey: false])
+        let media = AVURLAsset(url: asset.manifest)
         let protected = try await media.load(.hasProtectedContent)
         try check(); try Task.checkCancellation()
         guard protected else { throw OfflineFilmError.invalidAsset }

@@ -68,7 +68,8 @@ struct OfflineFilmLibraryView: View {
             defer { opening = nil }
             do {
                 let playback = try await runtime.play(row.id)
-                guard !Task.isCancelled else { playback.stop(); return }
+                // Stopped by the runtime between the open and here: not shown as a black cover.
+                guard !Task.isCancelled, runtime.playingRecordID == playback.recordID else { playback.stop(); return }
                 playback.onFailure = { error in message = safeMessage(error); playing = nil }
                 playing = playback
             } catch { message = safeMessage(error) }

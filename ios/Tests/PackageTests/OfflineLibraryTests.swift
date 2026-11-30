@@ -33,6 +33,7 @@ private final class FixtureTransport: OfflineFilmDownloadTransport {
     var paused: Set<UUID> = []
     var cancelled: Set<UUID> = []
     var keyAvailable = true
+    var keyError: Error?
     var locked = false
     var protectedPackage = true
     var deleteFails = false
@@ -62,6 +63,7 @@ private final class FixtureTransport: OfflineFilmDownloadTransport {
     }
     func hasUsableKey(_ record: OfflineFilmLibraryRecord) throws -> Bool {
         if locked { throw OfflineFilmError.deviceLocked }
+        if let keyError { throw keyError }
         return keyAvailable && !revokedKeys.contains(record.grant.entitlementID)
     }
     func markRevoked(_ record: OfflineFilmLibraryRecord) throws { revokedKeys.insert(record.grant.entitlementID) }
@@ -445,7 +447,21 @@ final class OfflineLibraryTests: XCTestCase {
         transport.emit(saved, .completed)
         await settle { (try? self.row().mediaVerified) == true }
         try restart(); transport.keyAvailable = false; try await library.restore()
-        for _ in 0..<50 { await Task.yield() }
-        XCTAssertNotEqual(try row().phase, .ready)
+        XCTAssertEqual(try row().phase, .failed, "a verifying row with no key fails, as a downloading one does")
+    }
+
+    func testUnreadableKeyFailsOnlyItsRowAndRestoreFinishes() async throws {
+        _ = try await library.download(film: "film")
+        let saved = try row()
+        transport.emit(saved, .destination(try package()))
+        transport.emit(saved, .completed)
+        await settle { (try? self.row().mediaVerified) == true }
+        try restart(); transport.keyError = OfflineFilmError.storage
+        try await library.restore()
+        XCTAssertEqual(try row().phase, .failed)
+        try library.remove(saved.id)
+        transport.keyError = nil
+        _ = try await library.download(film: "film")
+        XCTAssertEqual(try row().phase, .downloading, "restore finished, so downloads work")
     }
 }

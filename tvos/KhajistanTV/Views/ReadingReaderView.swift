@@ -160,7 +160,9 @@ struct ReadingReaderView: View {
         // The band says where you are when the issue opens and over a refusal; turning a page leaves
         // the page alone, as a book does.
         .onChange(of: phase) { _, now in
-            if now != .page && now != .loading { wake() }
+            // A kept zoom belongs to a page: a refusal or curtain in its place shows unzoomed, so
+            // the arrows turn pages and Select works again.
+            if now != .page && now != .loading { zoom = 1; pan = .zero; wake() }
             else if now == .page && !bandShown { bandShown = true; wake() }
         }
         .task { await open() }
@@ -595,6 +597,8 @@ struct ReadingReaderView: View {
     /// The remote moves the page under the screen by a third of the screen: right shows what lies
     /// to the right, and the page stops at its edge.
     private func panBy(_ direction: MoveCommandDirection) {
+        // While a renewed page reloads there is nothing to pan over; the kept pan waits for it.
+        guard shown != nil else { return }
         var next = pan
         let stepX = screen.width / 3, stepY = screen.height / 3
         switch direction {

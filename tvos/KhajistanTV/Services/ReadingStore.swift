@@ -57,6 +57,9 @@ final class ReadingStore {
     @ObservationIgnored private let pages = NSCache<NSString, UIImage>()
     /// The server's answer per page and viewer, until it is asked again.
     @ObservationIgnored private var answers: [String: (answer: RRPageAnswer, until: Date)] = [:]
+    /// When the reader must ask again about a page it allowed, kept apart from `answers` because a
+    /// short grant (ten seconds or less) is not reused but is still on screen and still has to be rechecked.
+    @ObservationIgnored private var renewals: [String: Date] = [:]
     /// A page on its way, so a turn that lands on a page being prefetched waits for it instead of fetching it twice.
     @ObservationIgnored private var inflight: [String: Task<RRPageResult, Never>] = [:]
     /// The catalogue load, owned here rather than by the screen that asked: a screen rebuilt or
@@ -106,6 +109,7 @@ final class ReadingStore {
         inflight.values.forEach { $0.cancel() }
         inflight.removeAll()
         answers.removeAll()
+        renewals.removeAll()
         thumbAnswers.removeAll()
         pages.removeAllObjects()
         thumbs.removeAllObjects()
@@ -653,13 +657,15 @@ final class ReadingStore {
         let task = inflight[key] ?? Task { await self.load(path: path, key: key, token: token, access: access, priority: priority) }
         inflight[key] = task
         let result = await task.value
-        inflight[key] = nil
+        // Only the entry this caller waited on: a newer request for the same page may hold the slot by now.
+        if inflight[key] == task { inflight[key] = nil }
         return result
     }
 
     /// When the server's answer for a page on screen runs out; the reader asks again then.
     func pageDeadline(_ issue: RRIssue, stored: Int) -> Date? {
-        answers[Self.pageKey(endpoint(issue, page: stored), token: auth.session?.accessToken)]?.until
+        let key = Self.pageKey(endpoint(issue, page: stored), token: auth.session?.accessToken)
+        return answers[key]?.until ?? renewals[key]
     }
 
     /// Asks the server again about a page on screen, whatever the device's clock says of the
@@ -678,6 +684,7 @@ final class ReadingStore {
         let outcome = RRPageOutcome.decide(answer)
         if outcome == .unavailable { return nil }
         answers[Self.pageKey(path, token: token)] = answer.reuseFor.map { (answer, Date().addingTimeInterval($0)) }
+        if case .page = outcome { renewals[Self.pageKey(path, token: token)] = Date().addingTimeInterval(answer.renewAfter) }
         if case .page = outcome { return true }
         return false
     }
@@ -772,6 +779,9 @@ final class ReadingStore {
     }
 
     private func load(path: String, key: String, token: String?, access: Int, priority: TaskPriority) async -> RRPageResult {
+        // A four-digit retry changes the address the page is known by from here on, so everything kept
+        // below (the answer, the renewal deadline, the picture) is filed under the address that answered.
+        var path = path, key = key
         var answer: RRPageAnswer?
         if let held = answers[key], held.until > Date() { answer = held.answer }
         if answer == nil {
@@ -779,6 +789,8 @@ final class ReadingStore {
             if answer?.status == 404, let twin = RRPath.fourDigitTwin(of: path), let retry = await sign(twin.path, token: token), retry.status == 200 {
                 pad4.insert(twin.slug)
                 answer = retry
+                path = twin.path
+                key = Self.pageKey(twin.path, token: token)
             }
             guard access == auth.accessGeneration else { return .outcome(.unavailable) }
             if let answer, let life = answer.reuseFor {
@@ -788,10 +800,15 @@ final class ReadingStore {
         guard let answer else { return .outcome(.unavailable) }
         switch RRPageOutcome.decide(answer) {
         case .page(let url):
+            renewals[key] = Date().addingTimeInterval(answer.renewAfter)
             if let held = pages.object(forKey: key as NSString) { return .image(held) }
             guard let image = await picture(url: url, priority: priority) else {
                 // A URL that would not download is not offered again: the next turn asks afresh.
-                answers[key] = nil
+                // A failure that lands after an account change says nothing about the next account's answer.
+                if access == auth.accessGeneration {
+                    answers[key] = nil
+                    renewals[key] = nil
+                }
                 return .outcome(.unavailable)
             }
             guard access == auth.accessGeneration else { return .outcome(.unavailable) }

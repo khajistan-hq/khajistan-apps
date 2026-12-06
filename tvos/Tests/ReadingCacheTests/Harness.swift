@@ -78,6 +78,9 @@ enum SupabaseRoute {
         }.count
     }
     static var status = 200
+    /// Page addresses the server answers 404 to, and the life (seconds) of the address it signs.
+    static var missing: Set<String> = []
+    static var ttl = 600
     init(configuration: URLSessionConfiguration) {}
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         Self.requests.append(request)
@@ -101,7 +104,10 @@ enum SupabaseRoute {
             // 401 is the pass gate; any other status but 200 is a fault with nothing to read.
             let asked = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
             func allowed(_ path: String) -> [String: Any] {
-                ["status": 200, "url": "https://\(SupabaseRoute.host)/storage/v1/object/sign/\(path)", "ttl": 600]
+                ["status": 200, "url": "https://\(SupabaseRoute.host)/storage/v1/object/sign/\(path)", "ttl": ttl]
+            }
+            if let one = asked["path"] as? String, missing.contains(one) {
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
             }
             var answer: [String: Any] = status == 200 ? allowed(asked["path"] as? String ?? "") : (status == 401 ? ["gated": true] : [:])
             if let paths = asked["paths"] as? [String] {
@@ -423,6 +429,28 @@ enum SupabaseRoute {
         let made = RRPageDisk.loadKey()
         check(made != nil && made == RRPageDisk.loadKey(), "an empty keychain gets one key, and it is kept")
         Keychain.items = held
+
+        // A page that answers only under its four-digit name is known by that name from then on: its
+        // renewal deadline, its held picture and its answer are found again by the reader.
+        auth.session = .init(accessToken: "token-d")
+        let wide = RRIssue(slug: "fixture-title", id: "one", label: "One", pages: 40, index: 0)
+        URLSession.missing = [store.endpoint(wide, page: 3)]
+        let signsBefore = URLSession.sent("sign")
+        let widePage = await store.page(wide, stored: 3)
+        check(isImage(widePage) && URLSession.sent("sign") == signsBefore + 2,
+              "a three-digit page that is not found is asked for under its four-digit name")
+        check(store.pageDeadline(wide, stored: 3) != nil,
+              "a page found under its four-digit name is rechecked: its deadline is found by the reader")
+        check(store.heldPage(wide, stored: 3) != nil, "a page found under its four-digit name is held under that name")
+        URLSession.missing = []
+
+        // A grant of ten seconds or less is not reused, and the page on screen is still rechecked.
+        URLSession.ttl = 5
+        let brief = await store.page(wide, stored: 5)
+        let briefDeadline = store.pageDeadline(wide, stored: 5)
+        check(isImage(brief) && briefDeadline.map { $0.timeIntervalSinceNow > 0 && $0.timeIntervalSinceNow <= 5 } == true,
+              "a five-second grant is rechecked within its life")
+        URLSession.ttl = 600
         #endif
     }
 }

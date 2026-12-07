@@ -451,6 +451,26 @@ enum SupabaseRoute {
         check(isImage(brief) && briefDeadline.map { $0.timeIntervalSinceNow > 0 && $0.timeIntervalSinceNow <= 5 } == true,
               "a five-second grant is rechecked within its life")
         URLSession.ttl = 600
+
+        // A prefetch that retried a page under its four-digit name, then fails its download, must not
+        // delete the deadline the reader's own load of that page set meanwhile.
+        let spare = RRIssue(slug: "other-title", id: "one", label: "One", pages: 40, index: 0)
+        URLSession.missing = [store.endpoint(spare, page: 3)]
+        URLSession.holdStorage = true
+        let prefetch = Task { await store.page(spare, stored: 3) }
+        await awaitPending()
+        let foreground = Task { await store.page(spare, stored: 3) }
+        for _ in 0..<500 where URLSession.pending.count < 2 { try? await Task.sleep(for: .milliseconds(10)) }
+        check(URLSession.pending.count == 2, "the reader's own load of the page is held beside the prefetch")
+        URLSession.resumeFirst(status: 500)
+        let prefetched = await prefetch.value
+        URLSession.resumeFirst()
+        let foregrounded = await foreground.value
+        check(!isImage(prefetched) && isImage(foregrounded), "the prefetch failed and the reader's load succeeded")
+        check(store.pageDeadline(spare, stored: 3) != nil,
+              "an older download's failure does not delete the deadline of the load that owns it")
+        URLSession.holdStorage = false
+        URLSession.missing = []
         #endif
     }
 }

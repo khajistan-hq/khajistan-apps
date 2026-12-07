@@ -60,6 +60,9 @@ final class ReadingStore {
     /// When the reader must ask again about a page it allowed, kept apart from `answers` because a
     /// short grant (ten seconds or less) is not reused but is still on screen and still has to be rechecked.
     @ObservationIgnored private var renewals: [String: Date] = [:]
+    /// The load that last set a page's deadline. A download that fails clears the answer and the deadline
+    /// only while it is still that load: a prefetch and the reader's own load can share one address.
+    @ObservationIgnored private var renewalOwner: [String: UUID] = [:]
     /// A page on its way, so a turn that lands on a page being prefetched waits for it instead of fetching it twice.
     @ObservationIgnored private var inflight: [String: Task<RRPageResult, Never>] = [:]
     /// The catalogue load, owned here rather than by the screen that asked: a screen rebuilt or
@@ -110,6 +113,7 @@ final class ReadingStore {
         inflight.removeAll()
         answers.removeAll()
         renewals.removeAll()
+        renewalOwner.removeAll()
         thumbAnswers.removeAll()
         pages.removeAllObjects()
         thumbs.removeAllObjects()
@@ -684,7 +688,11 @@ final class ReadingStore {
         let outcome = RRPageOutcome.decide(answer)
         if outcome == .unavailable { return nil }
         answers[Self.pageKey(path, token: token)] = answer.reuseFor.map { (answer, Date().addingTimeInterval($0)) }
-        if case .page = outcome { renewals[Self.pageKey(path, token: token)] = Date().addingTimeInterval(answer.renewAfter) }
+        if case .page = outcome {
+            let renewedKey = Self.pageKey(path, token: token)
+            renewals[renewedKey] = Date().addingTimeInterval(answer.renewAfter)
+            renewalOwner[renewedKey] = nil   // a renewal is newer than any load still downloading
+        }
         if case .page = outcome { return true }
         return false
     }
@@ -800,14 +808,17 @@ final class ReadingStore {
         guard let answer else { return .outcome(.unavailable) }
         switch RRPageOutcome.decide(answer) {
         case .page(let url):
+            let owner = UUID()
             renewals[key] = Date().addingTimeInterval(answer.renewAfter)
+            renewalOwner[key] = owner
             if let held = pages.object(forKey: key as NSString) { return .image(held) }
             guard let image = await picture(url: url, priority: priority) else {
                 // A URL that would not download is not offered again: the next turn asks afresh.
                 // A failure that lands after an account change says nothing about the next account's answer.
-                if access == auth.accessGeneration {
+                if access == auth.accessGeneration, renewalOwner[key] == owner {
                     answers[key] = nil
                     renewals[key] = nil
+                    renewalOwner[key] = nil
                 }
                 return .outcome(.unavailable)
             }

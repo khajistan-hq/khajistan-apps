@@ -485,6 +485,14 @@ struct RRPageAnswer: Equatable, Sendable {
     /// eight minutes or its own URL's life less ten seconds, whichever is shorter; a rights hold for
     /// eight minutes; a gate for one minute, so a pass bought elsewhere opens the page soon. Any
     /// other answer (a fault, a rate limit, a missing page) is not reused at all.
+    /// How long a page this answer allowed may stay on screen before the reader asks again. Unlike
+    /// `reuseFor` it is never nil for an allowed page: a grant of ten seconds or less is not reused,
+    /// and is still rechecked, at half its life.
+    var renewAfter: TimeInterval {
+        let life = TimeInterval(ttl ?? 480)
+        return life > 10 ? min(480, life - 10) : max(1, life / 2)
+    }
+
     var reuseFor: TimeInterval? {
         switch status {
         case 200:

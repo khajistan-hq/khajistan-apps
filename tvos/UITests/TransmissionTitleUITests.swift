@@ -55,28 +55,29 @@ final class TransmissionTitleUITests: XCTestCase {
         kjScreenshot("transmission-guide-counts", app: app)
     }
 
-    /// Back from the player leaves the plain screen under it, with focus on the top bar, and does
-    /// not start the channel again.
-    func testBackLandsOnTheTopBar() {
+    /// Back from the player goes to the Receiver, not to a page under the player (owner,
+    /// 2026-12-07: "when i exit transmission on apple tv it should go straight to reciever").
+    func testBackGoesToTheReceiver() {
         let app = launch(last: 5)
         let channel = app.descendants(matching: .any)["transmissionChannel"]
         XCTAssertTrue(channel.waitForExistence(timeout: 30))
         kjPause(12)
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(channel.waitForNonExistence(timeout: 10), "Back closes the player")
-        let page = app.staticTexts["transmissionState"]
-        XCTAssertTrue(page.waitForExistence(timeout: 10))
-        XCTAssertEqual(page.value as? String, "Ready")
+        XCTAssertTrue(app.descendants(matching: .any)["receiverLiveNow"].waitForExistence(timeout: 15),
+                      "Back lands on the Receiver")
+        XCTAssertFalse(app.buttons["transmissionWatch"].exists, "no Transmission page with a lone Watch")
         kjPause(2)
         XCTAssertFalse(channel.exists, "the channel does not start again by itself")
-        XCTAssertTrue(kjFocusKey(app).hasPrefix("nav-"), "focus is on the top bar: \(kjFocusKey(app))")
-        XCTAssertTrue(app.buttons["transmissionWatch"].exists, "Watch is there to go back to the channel")
         kjScreenshot("transmission-after-back", app: app)
-        // Select on TRANSMISSION in the top bar, the tab already on screen, plays a channel again
-        // (owner, 2026-11-28: "when i hit transmission it should go straight to a channel").
-        XCTAssertEqual(kjFocusKey(app).split(separator: "|").first.map(String.init), "nav-transmission")
+        // TRANSMISSION in the top bar plays the channel left (owner, 2026-11-28: "when i hit
+        // transmission it should go straight to a channel").
+        let tab = app.buttons["nav-transmission"]
+        for _ in 0..<6 where !kjFocusKey(app).hasPrefix("nav-") { XCUIRemote.shared.press(.up); kjPause(0.5) }
+        for _ in 0..<6 where !tab.hasFocus { XCUIRemote.shared.press(.right); kjPause(0.5) }
+        XCTAssertTrue(tab.hasFocus, "TRANSMISSION is reachable in the top bar: \(kjFocusKey(app))")
         XCUIRemote.shared.press(.select)
-        XCTAssertTrue(channel.waitForExistence(timeout: 15), "Select on the tab plays a channel, not the page")
+        XCTAssertTrue(channel.waitForExistence(timeout: 15), "Select on the tab plays a channel")
         XCTAssertEqual(channel.label, "5", "the channel left is the one it plays")
     }
 }

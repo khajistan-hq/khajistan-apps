@@ -5,7 +5,7 @@ import SwiftUI
 /// of channels not showing the page, the guide will do that work"). The first channel is the last
 /// one watched, else the lowest-numbered channel on air with a picture. What is left here is the
 /// screen under the player: loading, the preview password, a schedule not published or not loaded,
-/// sign-in, and a Watch button for a viewer who came back from the player.
+/// sign-in, and a Watch button. Back from the player goes to the Receiver.
 struct TransmissionView: View {
     @Environment(AppModel.self) private var model
     @State private var showSignIn = false
@@ -52,9 +52,13 @@ struct TransmissionView: View {
             }
         }
         .onChange(of: store.schedule == .ready) { _, ready in if ready { startOnce() } }
-        // The channel the viewer leaves the player on is the one the tab opens next time.
+        // The channel the viewer leaves the player on is the one the tab opens next time. Back
+        // from the player goes to the Receiver, not to this page (owner, 2026-12-07: "when i exit
+        // transmission on apple tv it should go straight to reciever").
         .onChange(of: playing == nil) { _, closed in
-            if closed { UserDefaults.standard.set(store.channelNumber, forKey: Self.lastChannelKey) }
+            guard closed else { return }
+            UserDefaults.standard.set(store.channelNumber, forKey: Self.lastChannelKey)
+            if model.section == .transmission { model.section = .receiver }
         }
         // Full screen on the ground, as in Account: a sheet is a shadowed card.
         .kjFullScreenCover(isPresented: $showSignIn, onDismiss: { openChosen() }) {

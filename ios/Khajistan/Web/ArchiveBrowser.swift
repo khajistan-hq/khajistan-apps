@@ -50,7 +50,12 @@ final class ArchiveBrowser: NSObject {
         configuration.allowsPictureInPictureMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.applicationNameForUserAgent = "Khajistan-iOS/1.0"
-        return WKWebView(frame: .zero, configuration: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        #if DEBUG
+        // Lets Safari Web Inspector attach in Debug builds (needed since iOS 16.4).
+        webView.isInspectable = true
+        #endif
+        return webView
     }
 
     private func configureWebView() {

@@ -8,6 +8,7 @@ final class StaticNoise {
     private let engine = AVAudioEngine()
     private var node: AVAudioSourceNode?
     private var wired = false
+    private var stopTimer: DispatchWorkItem?
     /// [0] the level asked for, written on the main thread; [1] the level now, the audio thread's.
     private let levels = UnsafeMutablePointer<Float>.allocate(capacity: 2)
 
@@ -56,15 +57,19 @@ final class StaticNoise {
     /// glide to silence has run, so an idle dial costs no audio hardware.
     func set(_ level: Float) {
         levels[0] = level
+        stopTimer?.cancel()
+        stopTimer = nil
         if level > 0 {
             wire()
             if !engine.isRunning { try? engine.start() }
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        let timer = DispatchWorkItem { [weak self] in
             guard let self, self.levels[0] == 0 else { return }
             self.stop()
         }
+        stopTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: timer)
     }
 
     func stop() {

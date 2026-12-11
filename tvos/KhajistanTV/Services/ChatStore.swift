@@ -48,6 +48,8 @@ final class ChatStore {
 
     /// Reads the handle and the 16+ acknowledgement for the account signed in.
     func loadAccount() async {
+        // An answer that lands after the account changed belongs to the account that asked.
+        let access = auth.accessGeneration
         guard let me = await account() else { handle = nil; ageAcknowledged = false; accountUnread = false; readFor = nil; return }
         // Another account than the one read: nothing of the last one carries over.
         if readFor != me.userId { handle = nil; ageAcknowledged = false; readFor = me.userId }
@@ -56,11 +58,14 @@ final class ChatStore {
            let (data, response) = try? await session.data(for: request),
            (response as? HTTPURLResponse)?.statusCode == 200,
            let rows = try? JSONDecoder().decode([HandleRow].self, from: data) {
+            guard access == auth.accessGeneration else { return }
             handle = rows.first?.username ?? ""
         } else {
             read = false
         }
-        if let (data, response) = try? await session.data(for: ChatAPI.userRequest(token: me.token)),
+        let userReply = try? await session.data(for: ChatAPI.userRequest(token: me.token))
+        guard access == auth.accessGeneration else { return }
+        if let (data, response) = userReply,
            (response as? HTTPURLResponse)?.statusCode == 200,
            let user = try? JSONDecoder().decode(UserRow.self, from: data) {
             ageAcknowledged = (user.user_metadata?.min_age_ack ?? 0) >= 16
@@ -72,9 +77,11 @@ final class ChatStore {
 
     /// Records "I am 16 or older" on the account, as the website's room door does.
     func acknowledgeAge() async -> Bool {
+        let access = auth.accessGeneration
         guard let me = await account(),
               let (_, response) = try? await session.data(for: ChatAPI.ageAckRequest(token: me.token)),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              access == auth.accessGeneration else { return false }
         ageAcknowledged = true
         return true
     }
@@ -82,12 +89,15 @@ final class ChatStore {
     /// Claims a handle. Nil when it was taken; otherwise why not, in the server's words.
     func claim(_ want: String) async -> String? {
         let name = want.trimmingCharacters(in: .whitespaces).lowercased()
+        let access = auth.accessGeneration
         guard let me = await account() else { return "Sign in under Account first." }
         guard let request = ChatAPI.claimHandleRequest(want: name, token: me.token) else {
             return "A handle is 3 to 20 letters, numbers or underscores."
         }
         guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return "That did not reach the server." }
+        // The handle was claimed for the account that asked, not for one signed in since.
+        guard access == auth.accessGeneration else { return "Sign in again, then claim it." }
         let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if answer?["ok"] as? Bool == true {
             handle = name

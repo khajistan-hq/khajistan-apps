@@ -341,10 +341,22 @@ private struct TVOpenedScreen: View {
         case .film:
             if let film = model.films.films.first(where: { $0.handle == item.ref }) {
                 TVFilmPage(film: film)
-            } else if model.films.state == .ready {
-                gone
             } else {
-                TuningLoader("Loading\u{2026}")
+                switch model.films.state {
+                case .ready: gone
+                // 2026-12-11: locked and failed said "Loading…" for ever; the room's own words and retry.
+                case .locked:
+                    PreviewLock(about: "Films from the Middle World to watch on this TV.") { await model.films.load() }
+                        .padding(KJLayout.inset)
+                case .failed(let message):
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text(message).kjBody()
+                        Button { Task { await model.films.load() } } label: { Text("Try again").kjKicker() }
+                            .buttonStyle(HouseButtonStyle())
+                    }
+                    .padding(KJLayout.inset)
+                case .idle, .loading: TuningLoader("Loading\u{2026}")
+                }
             }
         case .object:
             if let found = model.bazaar.value?.first(where: { $0.product.h == item.ref }) {

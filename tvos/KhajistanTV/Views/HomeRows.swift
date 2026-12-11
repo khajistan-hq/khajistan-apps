@@ -109,7 +109,7 @@ struct HomeRows: View {
         if !rooms.isEmpty {
             Shelf("Chat", count: "\(rooms.count) rooms") {
                 ForEach(rooms.prefix(Self.shelfLength)) { room in
-                    Button { model.section = .chat } label: {
+                    Button { model.chatRoomSlug = room.slug; model.section = .chat } label: {
                         CardPlate(width: ChannelCard.width, height: ChannelCard.height) {
                             VStack(alignment: .leading, spacing: 10) {
                                 if let place = room.country ?? room.region { Kicker(place).lineLimit(1) }
@@ -120,6 +120,7 @@ struct HomeRows: View {
                     .buttonStyle(HouseCardStyle())
                     .accessibilityIdentifier("home-chat-\(room.slug)")
                 }
+                SeeAll("Chat", height: ChannelCard.height) { model.section = .chat }
             }
             .accessibilityIdentifier("home-shelf-chat")
         }

@@ -369,10 +369,12 @@ enum DBRead {
 
     static func pakistaniFilm(_ r: [String: Any]) -> DBRecord? {
         let year = (r["year_unknown"] as? Bool) == true ? nil : self.year(r["year"])
+        // One language for the card, the facet and the detail field (CodeRabbit, 2026-12-11).
+        let language = text(r["language"]) ?? text(r["languages"])
         return make(id: "pk-" + (text(r["pid"]) ?? UUID().uuidString), title: text(r["title"]),
-                    subtitle: [year.map(String.init) ?? "Year unknown", text(r["language"]), text(r["genre"])],
-                    facets: ["Decade": decade(year), "Language": text(r["language"])],
-                    fields: [("Year", year.map(String.init)), ("Language", text(r["language"]) ?? text(r["languages"])),
+                    subtitle: [year.map(String.init) ?? "Year unknown", language, text(r["genre"])],
+                    facets: ["Decade": decade(year), "Language": language],
+                    fields: [("Year", year.map(String.init)), ("Language", language),
                              ("Genre", text(r["genre"])), ("Studio", text(r["studio"])), ("Made in", text(r["made_in"])),
                              ("Box office", text(r["box_office"])), ("Review", text(r["review_status"]))],
                     link: url(r["source_url"]))

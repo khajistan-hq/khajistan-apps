@@ -58,6 +58,12 @@ struct TransmissionView: View {
         .onChange(of: playing == nil) { _, closed in
             guard closed else { return }
             UserDefaults.standard.set(store.channelNumber, forKey: Self.lastChannelKey)
+            // 2026-12-11: not when the player left because the schedule needs the password or is
+            // not published: this page carries that answer and its retry.
+            switch store.schedule {
+            case .needsPreviewPassword, .noSchedule: return
+            default: break
+            }
             if model.section == .transmission { model.section = .receiver }
         }
         // Full screen on the ground, as in Account: a sheet is a shadowed card.

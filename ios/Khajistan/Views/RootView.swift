@@ -103,7 +103,7 @@ struct NowPlayingBar: View {
         switch model.tuner.source {
         case .live(let channel):
             // Where it is from, on every surface that names a channel (owner, 2026-11-05).
-            let medium = channel.mediaType.lowercased() == "radio" ? "Radio" : "Television"
+            let medium = ReceiverRules.mediumLabel(channel.mediaType)
             let country = channel.country?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return (channel.name, country.isEmpty ? medium : "\(medium) \u{00B7} \(country)")
         case .transmission(let number): return (model.transmission.channelName(number), "Khajistan Transmission")

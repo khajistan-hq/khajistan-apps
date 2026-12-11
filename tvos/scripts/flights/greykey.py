@@ -10,10 +10,20 @@ partial alpha. Output colour is premultiplied: P = C - (1-a) B.
 import subprocess, sys, numpy as np, cv2
 
 def frames(path, w, h):
-    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    # -map 0:v:0 is the stream probe() measures; without it ffmpeg picks the largest one.
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
     n = w * h * 3
-    while (b := p.stdout.read(n)) and len(b) == n:
-        yield np.frombuffer(b, np.uint8).reshape(h, w, 3)
+    done = False
+    try:
+        while (b := p.stdout.read(n)) and len(b) == n:
+            yield np.frombuffer(b, np.uint8).reshape(h, w, 3)
+        done = True
+    finally:
+        # A consumer that stops early (break) is not a failure; reaching EOF with a bad exit is.
+        p.stdout.close()
+        if not done: p.kill()
+        status = p.wait()
+    if status: raise RuntimeError(f"ffmpeg exited {status} decoding {path}")
 
 def probe(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", path], capture_output=True, text=True, check=True).stdout

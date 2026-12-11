@@ -451,6 +451,11 @@ func surfPlanSkipsDeadChannelsWithoutSpendingTheWalk() throws {
     // All dead: no plan, even though the catalogue is complete and would cycle for ever.
     try expect(history.plan(for: choice, skipping: ["a", "b", "c"]) == nil)
     try expect(SurfHistory().plan(for: choice, skipping: []) == nil)
+    // One channel, and it is on air: Surf has no other to pick. Off air, that one channel is the pick.
+    var single = SurfHistory()
+    let only = SurfCatalogue(channels: [channels[0]], missingRegions: [])
+    try expect(single.press(only, for: choice, onAir: channels[0]) == nil, "the channel on air is never the pick")
+    try expect(single.press(only, for: choice, onAir: nil)?.id == "a", "a single channel not on air is still picked")
 }
 
 func eligibilityKeepsTheGoodAndDropsEachWithdrawal() throws {
@@ -509,7 +514,7 @@ func eligibilityKeepsADuplicateOnceAndSortsByName() throws {
         try eligibilityChannel("dup", name: "Dup"),
         // The first copy is ineligible, so the second is the one kept.
         try eligibilityChannel("dup2", name: "Dup Two", health: "offline"),
-        try eligibilityChannel("dup2", name: "Dup Two"),
+        try eligibilityChannel("dup2", name: "Dup Two", streams: ["s1", "s2"], active: "s2"),
         try eligibilityChannel("z", name: "zeta"),
         try eligibilityChannel("a", name: "Alpha"),
         try eligibilityChannel("b", name: "beta"),
@@ -519,6 +524,8 @@ func eligibilityKeepsADuplicateOnceAndSortsByName() throws {
     let result = ReceiverRules.eligible(channels, controls: .empty)
     try expectEqual(result.map(\.id).filter { $0.hasPrefix("dup") }.sorted(), ["dup", "dup2"])
     try expectEqual(result.count, 7)
+    // The kept dup2 is the online copy (its active stream is s2), not the offline first one.
+    try expectEqual(result.first { $0.id == "dup2" }?.activeStream?.id, "s2")
     try expectEqual(result.map(\.name), ["Alpha", "beta", "Dup", "Dup Two", "Radio 2", "Radio 10", "zeta"])
     try expectEqual(ReceiverRules.eligible([], controls: .empty).count, 0)
 }
@@ -1315,8 +1322,11 @@ func returnTimeLooksPastTomorrow() throws {
     let bad = try decode(Programming.self, gapScheduleJSON(extraDays: #"{"date":"2026-11-31","channels":{"g":[{"start":"09:00","start_minute":540,"minutes":10,"start_second":32400,"seconds":600,"show":"open","programmes":[0]}]}}"#))
     try expectEqual(StationClock.nextSlot(bad, channel: "g", iso: "2026-11-12", minute: 1260, second: 75_600) == nil, true)
     // Nor is one with a sign in it: Int() takes "+5", the JS does not (Fable, 2026-11-16).
-    let signed = try decode(Programming.self, gapScheduleJSON(extraDays: #"{"date":"2026-11-+5","channels":{"g":[{"start":"09:00","start_minute":540,"minutes":10,"start_second":32400,"seconds":600,"show":"open","programmes":[0]}]}}"#))
+    let signed = try decode(Programming.self, gapScheduleJSON(extraDays: #"{"date":"2026-12-+5","channels":{"g":[{"start":"09:00","start_minute":540,"minutes":10,"start_second":32400,"seconds":600,"show":"open","programmes":[0]}]}}"#))
     try expectEqual(StationClock.returnLabel(signed, channelId: "g", at: pkt(2026, 11, 12, 21, 0, 0)), nil)
+    // Control: the same strip on a valid future date is found, so the nil above is the sign's doing.
+    let unsigned = try decode(Programming.self, gapScheduleJSON(extraDays: #"{"date":"2026-12-05","channels":{"g":[{"start":"09:00","start_minute":540,"minutes":10,"start_second":32400,"seconds":600,"show":"open","programmes":[0]}]}}"#))
+    try expect(StationClock.returnLabel(unsigned, channelId: "g", at: pkt(2026, 11, 12, 21, 0, 0)) != nil, "a valid future day is the return")
     // A start the builder cannot write keeps the hour alone, and does not trap converting to Int.
     let huge = try decode(Programming.self, gapScheduleJSON().replacingOccurrences(of: "47024.7", with: "1e24").replacingOccurrences(of: #""start_second":72000"#, with: #""start_second":1e24"#))
     try expectEqual(StationClock.returnLabel(huge, channelId: "g", at: pkt(2026, 11, 1, 12, 0, 0)), "13:03 PKT")
@@ -1555,6 +1565,28 @@ func returnTimeWeighsEachStripByItsOwnDay() throws {
     try expectEqual(try require(StationClock.nextSlot(tied, channel: "g", iso: "2026-11-01", minute: 720, second: 43_200)).slot.programmes, [2])
 }
 
+func aLateFiledStripDoesNotHideAnEarlierStripOnTheNextDay() throws {
+    // Filed on the 5th at 26:00 (02:00 on the 6th); at 23:00 on the 5th the 6th's own 00:30 comes first.
+    let late = #"{"date":"2026-11-05","channels":{"g":[{"start":"02:00","start_minute":1560,"minutes":10,"start_second":93600,"seconds":600,"show":"open","programmes":[2]}]}}"#
+    let early = #"{"date":"2026-11-06","channels":{"g":[{"start":"00:30","start_minute":30,"minutes":10,"start_second":1800,"seconds":600,"show":"open","programmes":[1]}]}}"#
+    let both = try decode(Programming.self, gapScheduleJSON().replacingOccurrences(of: #"{"date":"2026-11-05","channels":{"g":[]}}"#, with: late)
+        .replacingOccurrences(of: #"{"date":"2026-11-06","channels":{"g":[]}}"#, with: early))
+    let next = try require(StationClock.nextSlot(both, channel: "g", iso: "2026-11-05", minute: 1380, second: 82_800))
+    try expectEqual([next.slot.start, next.date], ["00:30", "2026-11-06"])
+    try expectEqual(StationClock.returnLabel(both, channel: "g", iso: "2026-11-05", second: 82_800), "00:30 PKT")
+    // Negative: without the 6th's strip, the late one is still the answer; a strip inside today still wins.
+    let lateOnly = try decode(Programming.self, gapScheduleJSON().replacingOccurrences(of: #"{"date":"2026-11-05","channels":{"g":[]}}"#, with: late))
+    try expectEqual(try require(StationClock.nextSlot(lateOnly, channel: "g", iso: "2026-11-05", minute: 1380, second: 82_800)).slot.start, "02:00")
+}
+
+func aCarriedStripGivesWayWhenTheDaysOwnStripStarts() throws {
+    let json = #"{"_meta":{"channels":[{"id":"g","number":21,"name":"Channel 21 · Gap"}]},"shows":{"s":{"slug":"s","name":"Show"}},"programme_order":["A","B"],"programmes":{"A":{"id":"A","title":"carried","seconds":5400},"B":{"id":"B","title":"own","seconds":600}},"days":[{"date":"2026-11-05","channels":{"g":[{"start":"23:30","start_minute":1410,"minutes":90,"start_second":84600,"seconds":5400,"show":"s","programmes":[0]}]}},{"date":"2026-11-06","channels":{"g":[{"start":"00:30","start_minute":30,"minutes":10,"start_second":1800,"seconds":600,"show":"s","programmes":[1]}]}}]}"#
+    let p = try decode(Programming.self, json)
+    let slots = StationClock.timeline([p], channel: 21, from: pkt(2026, 11, 6, 0, 0, 0), to: pkt(2026, 11, 6, 1, 30, 0))
+    try expectEqual(slots.first?.end, pkt(2026, 11, 6, 0, 30, 0), "the carried programme ends where the day's own strip starts")
+    try expect(slots.contains { $0.start == pkt(2026, 11, 6, 0, 30, 0) && $0.end == pkt(2026, 11, 6, 0, 40, 0) }, "and the strip is drawn from its own start")
+}
+
 func followingWalksTheRosterAndHandsBackToTheClock() throws {
     let p = try syntheticSchedule()
     let inside = pkt(2026, 10, 10, 6, 12, 30)       // p1, 150 s in
@@ -1684,7 +1716,11 @@ func secondsLeftCountsDownToTheSlotEnd() throws {
 /// whichever month is there (Skip when none is).
 func realEarliestMonth() throws -> (p: Programming, key: String, first: Date, last: Date) {
     let directory = repoRoot.appendingPathComponent("data/khajistan-tv")
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+        throw Skip(reason: "data/khajistan-tv is not in this checkout")
+    }
+    let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
     guard let key = names.filter({ $0.hasPrefix("programming-20") && $0.hasSuffix(".json") })
         .map({ String($0.dropFirst("programming-".count).dropLast(".json".count)) }).sorted().first else {
         throw Skip(reason: "data/khajistan-tv/programming-*.json is not in this checkout")
@@ -1719,9 +1755,11 @@ func realUpcomingAgreesWithOnAir() throws {
             try expectEqual(strips.first?.startLabel, expectedFirst)
             // Soonest first, and every strip starts after now (read in seconds: a strip filed on a
             // day can start past its midnight).
-            let keys = strips.map { ($0.date, $0.slot.startSecond) }
-            try expect(zip(keys, keys.dropFirst()).allSatisfy { $0 < $1 }, "\(key) ch \(number): not soonest first")
-            try expect(strips.allSatisfy { $0.date > now.iso || $0.slot.startSecond > Double(now.seconds) })
+            // Each strip's distance from now in absolute seconds (its filing day counted in), so a
+            // strip filed yesterday that is already past is not read as upcoming.
+            let ahead = try strips.map { try require(StationClock.secondsAhead(($0.slot, $0.date), iso: now.iso, second: Double(now.seconds)), "\(key) ch \(number): unreadable day \($0.date)") }
+            try expect(zip(ahead, ahead.dropFirst()).allSatisfy { $0 < $1 }, "\(key) ch \(number): not soonest first")
+            try expect(ahead.allSatisfy { $0 > 0 }, "\(key) ch \(number): a strip that is not after now")
             checked += 1
         }
     }
@@ -1887,8 +1925,8 @@ func mismatches(_ p: Programming, _ c: Fixture.Case) -> [String] {
     check("nextStart", air.nextStart, want.nextStart)
     check("slotStart", air.slot.start, want.slotStart)
     check("slotStartMinute", air.slot.start_minute, want.slotStartMinute)
-    if abs(air.into - want.into) > 1e-6 { out.append("into: swift \(air.into), js \(want.into)") }
-    if abs(air.seekTo - want.seekTo) > 1e-6 { out.append("seekTo: swift \(air.seekTo), js \(want.seekTo)") }
+    if !(abs(air.into - want.into) <= 1e-6) { out.append("into: swift \(air.into), js \(want.into)") }
+    if !(abs(air.seekTo - want.seekTo) <= 1e-6) { out.append("seekTo: swift \(air.seekTo), js \(want.seekTo)") }
     return out
 }
 
@@ -1976,12 +2014,14 @@ func differentialComparatorCanFail() throws {
         Fixture.Case(nowMs: c.nowMs, channel: c.channel, expect: edit(want))
     }
     func with(channelId: String? = nil, date: String? = nil, programmeId: String? = nil, rosterIndex: Int? = nil, into: Double? = nil,
-              seekTo: Double? = nil, startLabel: String? = nil, endLabel: String? = nil, nextStart: String?? = nil) -> Fixture.Case {
+              seekTo: Double? = nil, startLabel: String? = nil, endLabel: String? = nil, nextStart: String?? = nil,
+              slotStart: String? = nil, slotStartMinute: Int? = nil) -> Fixture.Case {
         bent { e in
             Fixture.Case.Expect(channelId: channelId ?? e.channelId, date: date ?? e.date, programmeId: programmeId ?? e.programmeId,
                                 rosterIndex: rosterIndex ?? e.rosterIndex, into: into ?? e.into, seekTo: seekTo ?? e.seekTo,
                                 startLabel: startLabel ?? e.startLabel, endLabel: endLabel ?? e.endLabel,
-                                nextStart: nextStart ?? e.nextStart, slotStart: e.slotStart, slotStartMinute: e.slotStartMinute)
+                                nextStart: nextStart ?? e.nextStart, slotStart: slotStart ?? e.slotStart,
+                                slotStartMinute: slotStartMinute ?? e.slotStartMinute)
         }
     }
     let bends: [(String, Fixture.Case)] = [
@@ -1990,6 +2030,8 @@ func differentialComparatorCanFail() throws {
         ("seekTo", with(seekTo: want.seekTo + 0.01)), ("startLabel", with(startLabel: "99:99")), ("endLabel", with(endLabel: "99:99")),
         ("nextStart", with(nextStart: .some(nil))), ("nextStart value", with(nextStart: .some("99:99"))),
         ("off air expected", Fixture.Case(nowMs: c.nowMs, channel: c.channel, expect: nil)),
+        ("slotStart", with(slotStart: "99:99")), ("slotStartMinute", with(slotStartMinute: want.slotStartMinute + 1)),
+        ("into NaN", with(into: .nan)), ("seekTo NaN", with(seekTo: .nan)),
     ]
     for (name, bad) in bends {
         // `nextStart: nil` is only a bend when the real answer has a next strip.
@@ -2101,9 +2143,9 @@ func timelineAgreesWithTheClock(_ months: [Programming], channel: Int, from: Dat
     let slots = StationClock.timeline(months, channel: channel, from: from, to: to)
     try expect(!slots.isEmpty, "channel \(channel): no blocks")
     try expect((slots.first?.start ?? .distantFuture) <= from, "channel \(channel): the first block starts after \(from)")
+    for slot in slots { try expect(slot.start < slot.end, "channel \(channel): an empty block at \(slot.start)") }
     for (a, b) in zip(slots, slots.dropFirst()) {
         try expect(a.end == b.start, "channel \(channel): a gap or an overlap at \(a.end) / \(b.start)")
-        try expect(a.start < a.end, "channel \(channel): an empty block at \(a.start)")
         try expect(!(a.isOffAir && b.isOffAir), "channel \(channel): two off-air blocks side by side at \(a.end)")
     }
     var moments: [Date] = []
@@ -2312,9 +2354,11 @@ func guideTimelineDarkAcrossTheMonthsEnd() throws {
      "days":[{"date":"2026-12-01","channels":{"c":[
        {"start":"23:30","start_minute":1410,"minutes":60,"show":"s1","programmes":[0]}]}}]}
     """)
-    let tail = StationClock.timeline([nov, soon], channel: 1, from: pkt(2026, 11, 30, 22, 0), to: pkt(2026, 12, 1, 1, 0)).last
+    // Read at 23:45, the return is 23h45 away: under 24 hours, so a formatter that adds the day only
+    // from 24 hours on would print the bare hour here.
+    let tail = StationClock.timeline([nov, soon], channel: 1, from: pkt(2026, 11, 30, 23, 45), to: pkt(2026, 12, 1, 1, 0)).last
     try expectEqual(tail?.returnAt, pkt(2026, 12, 1, 23, 30))
-    try expectEqual(tail?.back(now: pkt(2026, 11, 30, 22, 0)), "23:30 PKT on Tuesday 1 December")
+    try expectEqual(tail?.back(now: pkt(2026, 11, 30, 23, 45)), "23:30 PKT on Tuesday 1 December")
     try expectEqual(tail?.back(now: pkt(2026, 12, 1, 9, 0)), "23:30 PKT")
     // Mid-month, one month held: dark from 22:00, back at 13:00 the next day, read at 09:30.
     let mid = try decode(Programming.self, """
@@ -2511,7 +2555,10 @@ func guideTimelineHandsOverAtMidnight() throws {
     let nov = try decode(Programming.self, month("2026-11-30", #"{"start":"23:00","start_minute":1380,"minutes":80,"show":"s","programmes":[0]}"#))
     let dec = try decode(Programming.self, month("2026-12-01", #"{"start":"00:00","start_minute":0,"minutes":10,"show":"s","programmes":[1]}"#))
     try expect(StationClock.onAir(dec, channel: 1, at: pkt(2026, 12, 1, 0, 5)) != nil, "the fixture has B on at 00:05")
-    _ = try timelineAgreesWithTheClock([nov, dec], channel: 1, from: pkt(2026, 11, 30, 23, 30), to: pkt(2026, 12, 1, 1, 0), every: 60)
+    let both = try timelineAgreesWithTheClock([nov, dec], channel: 1, from: pkt(2026, 11, 30, 23, 30), to: pkt(2026, 12, 1, 1, 0), every: 60)
+    // December's programme is in the timeline itself, not only on the clock.
+    let atFive = pkt(2026, 12, 1, 0, 5)
+    try expectEqual(both.first { $0.start <= atFive && atFive < $0.end }?.title, "S", "00:05 is December's short programme (drawn as its show, S), not November's A")
     // November alone still draws its programme to its own end.
     let alone = StationClock.timeline([nov], channel: 1, from: pkt(2026, 11, 30, 23, 30), to: pkt(2026, 12, 1, 1, 0))
     try expect(alone.contains { !$0.isOffAir && $0.end > pkt(2026, 12, 1, 0, 0) }, "November alone cut its carryover at midnight")
@@ -2634,8 +2681,19 @@ func clickTallyTellsADoubleFromTwoSingles() throws {
     // A second click before the first settled, but past the window: the first is replaced, not doubled.
     try expectEqual(tally.click(at: 40), .wait)
     try expectEqual(tally.click(at: 41), .wait)
-    try expect(!tally.settle(40), "the replaced click does not act")
+    try expect(tally.settle(40), "the first click ran out its window alone: it is a single click, though its wait came back late")
+    try expect(!tally.settle(40), "and is spent once")
     try expect(tally.settle(41))
+    // The same at the real edge: the wait returns after a second click 0.31 s later.
+    try expectEqual(tally.click(at: 45), .wait)
+    try expectEqual(tally.click(at: 45.31), .wait)
+    try expect(tally.settle(45), "a click 0.31 s later does not swallow the first")
+    try expect(tally.settle(45.31))
+    tally.cancel()
+    try expectEqual(tally.click(at: 46), .wait)
+    try expectEqual(tally.click(at: 46.31), .wait)
+    tally.cancel()
+    try expect(!tally.settle(46) && !tally.settle(46.31), "leaving settles nothing, lapsed or not")
     // A triple click: a double, then a fresh click.
     try expectEqual(tally.click(at: 50), .wait)
     try expectEqual(tally.click(at: 50.1), .double)
@@ -3912,6 +3970,7 @@ func reverenceFollowsTheSitesRule() throws {
     try expect(reverent("Radio 1", native: "قرـآن"), "Arabic with a tatweel stripped")
     try expect(reverent("Radio 1", broadcaster: "تلاوة"), "the broadcaster field counts")
     try expect(reverent("Radio 1", native: "نداء الإسلام"), "Nida al-Islam in Arabic")
+    try expect(reverent("Al-Qur\u{02BE}\u{0101}n Radio"), "a romanised Qur\u{02BE}\u{0101}n with its diacritics")
     // A person's ruling on the record beats the name.
     try expect(reverent("City FM89", reverent: true), "reverent: true")
     try expect(reverent("City FM89", visualiser: false), "visualiser: false")
@@ -4010,12 +4069,12 @@ func beatScoreSeparatesADrumFromAVoice() throws {
 
 /// Feeds the tracker a 512-bin spectrum at 60 frames a second for `seconds`, the way kj-scope.js
 /// reads an AnalyserNode, and returns the times (ms) at which the gate was open.
-func runTracker(_ tracker: inout BeatTracker, seconds: Double, from start: Double = 0,
+func runTracker(_ tracker: inout BeatTracker, seconds: Double, from start: Double = 0, gateOpen: Bool = false,
                 level: (Double) -> Double, band: (Double) -> ClosedRange<Int> = { _ in 0...511 },
                 noise: Double = 4, rng: inout SplitMix) -> [Double] {
     var open: [Double] = []
     var t = start
-    var on = false
+    var on = gateOpen
     while t < start + seconds * 1000 {
         let l = level(t), range = band(t)
         let spectrum: [UInt8] = (0..<512).map { i in
@@ -4045,7 +4104,10 @@ func beatGateOpensOnADrumAndNotOnAVoice() throws {
 
     // The same drum ends in digital silence: within the 2.5 s recent-onset rule the gate shuts.
     let silenceStart = 30000.0
-    let after = runTracker(&drum, seconds: 6, from: silenceStart, level: { _ in 0 }, noise: 0, rng: &rng)
+    // The gate is open as the drum stops (hysteresis keeps it open on a lower groove), and the
+    // silence starts from that open state.
+    try expect((drumOpen.last ?? 0) >= silenceStart - 100, "the gate was not open as the drum ended")
+    let after = runTracker(&drum, seconds: 6, from: silenceStart, gateOpen: true, level: { _ in 0 }, noise: 0, rng: &rng)
     try expect(after.allSatisfy { $0 < silenceStart + 2600 }, "a track that ends must not keep the gate open")
 
     // Speech: syllables at irregular spacing and loudness, each in its own part of the spectrum.
@@ -4083,6 +4145,14 @@ func beatGateHysteresis() throws {
     // A clock that runs backwards is a new signal.
     tracker.feed([UInt8](repeating: 40, count: 512), at: 100)
     try expectEqual(tracker.groove, 0)
+    // ...also when only advance(to:) saw the seek, before the next spectrum (CodeRabbit, 2026-12-11).
+    var seeked = BeatTracker()
+    var rng2 = SplitMix(state: 11)
+    _ = runTracker(&seeked, seconds: 12, level: { t in exp(-t.truncatingRemainder(dividingBy: 500) / 80) }, rng: &rng2)
+    try expect(seeked.groove > 0.20, "precondition: the drum scored \(seeked.groove)")
+    seeked.advance(to: 2000)
+    seeked.feed([UInt8](repeating: 40, count: 512), at: 2020)
+    try expectEqual(seeked.groove, 0)
 }
 
 func dancerStageEntersDancesAndLeaves() throws {
@@ -4133,6 +4203,15 @@ func dancerStageEntersDancesAndLeaves() throws {
     try expect(frames < 60 * 30, "the exit never reached blank")
     try expect(frames > 60, "the exit plays out (\(frames) frames)")
     try expect(!stage.leave(now: now), "nothing is owed when he is off")
+
+    // Half a second of ambiguous beat, then one strong frame: the quarter second runs from the
+    // strong frame, not from the first ambiguous one (CodeRabbit, 2026-12-11).
+    stage.reset()
+    _ = run(500, grooving: true)
+    _ = run(20, grooving: true, beat: 0.6, groove: 0.45)
+    try expectEqual(stage.name, .off)
+    _ = run(300, grooving: true, beat: 0.6, groove: 0.45)
+    try expectEqual(stage.name, .enter)
 }
 
 func dancerMovesFollowTheSite() throws {
@@ -4174,7 +4253,8 @@ func holdRuns(seed: UInt64) throws -> String {
     var moves: [String] = []
     for beat in (count + 1)...(count + 1600) {
         count = beat
-        if case .dance(let m) = frame() { moves.append(m) } else { moves.append("") }
+        guard case .dance(let m) = frame() else { throw Failure(description: "beat \(beat) is not a dance frame (seed \(seed), stage \(stage.name))") }
+        moves.append(m)
     }
     // Runs of one move, the first and last cut off by the window.
     var runs: [(String, Int)] = []
@@ -4378,10 +4458,14 @@ func vodVariantsMatchTheSite() throws {
     func parse(_ kind: String) throws -> [Int: String] {
         let line = try require(block.components(separatedBy: "\n").first { $0.trimmingCharacters(in: .whitespaces).hasPrefix(kind + ":") }, kind)
         var out: [Int: String] = [:]
-        let body = line[try require(line.firstIndex(of: "{"))...]
+        let body = line[try require(line.firstIndex(of: "{"))...].components(separatedBy: "//")[0]
         for pair in body.split(whereSeparator: { $0 == "," || $0 == "{" || $0 == "}" }) {
+            if pair.trimmingCharacters(in: .whitespaces).isEmpty { continue }
             let parts = pair.split(separator: ":")
-            guard parts.count == 2, let price = Int(parts[0].trimmingCharacters(in: .whitespaces)) else { continue }
+            // An entry this parser cannot read (a quoted key, say) fails here, never skipped.
+            guard parts.count == 2, let price = Int(parts[0].trimmingCharacters(in: .whitespaces)) else {
+                throw Failure(description: "unreadable \(kind) entry in VARIANTS: \(pair)")
+            }
             out[price] = parts[1].trimmingCharacters(in: CharacterSet(charactersIn: " \"/")).components(separatedBy: "\"").first
         }
         return out
@@ -4393,6 +4477,7 @@ func vodVariantsMatchTheSite() throws {
     try expectEqual(Films.variant("rent", 6), "50071506125014")
     try expectEqual(Films.variant("rent", 6.5), nil)
     try expectEqual(Films.variant("buy", nil), nil)
+    try expectEqual(Films.variant("rent", 1e20), nil)   // a price no Int holds is no SKU, not a trap
 }
 
 func vodAccessLine() throws {
@@ -4478,6 +4563,7 @@ func vttSkipsMalformedCues() throws {
         try expect(WebVTT.timestamp(bad) == nil, bad)
     }
     try expectEqual(WebVTT.timestamp("123:04:05.006"), 123 * 3600 + 245.006)
+    try expect(WebVTT.timestamp("3000000000000000:00:00.000") != nil, "a huge hours field parses, no trap")
 }
 
 func vttTextAtTime() throws {
@@ -4524,7 +4610,7 @@ func captionPlateMatchesTheSite() throws {
         let rule = try require(css.components(separatedBy: marker).dropFirst().first?.components(separatedBy: "}").first, skin.rawValue)
         /// "#000" and "#F3FB04" alike, as a 24-bit value.
         func hex(_ property: String) throws -> UInt32? {
-            let found = try require(rule.range(of: "(?<![-a-z])\(property):#[0-9A-Fa-f]{3,6}", options: .regularExpression), "\(skin) \(property)")
+            let found = try require(rule.range(of: "(?<![-a-z])\(property):#[0-9A-Fa-f]{3,6}(?![0-9A-Fa-f])", options: .regularExpression), "\(skin) \(property) is an opaque 3- or 6-digit colour")
             var digits = String(rule[found].split(separator: "#")[1])
             if digits.count == 3 { digits = digits.map { "\($0)\($0)" }.joined() }
             return UInt32(digits, radix: 16)
@@ -4700,6 +4786,7 @@ func liveCaptionServerAnswers() throws {
     try expectEqual(CaptionRules.label(on: false, balance: 61), "Captions \u{00B7} 2 min left")
     try expectEqual(CaptionRules.label(on: true, balance: 0), "Captions \u{00B7} English \u{00B7} 0 min left")
     try expectEqual(CaptionRules.label(on: true, balance: .infinity), "Captions \u{00B7} English")
+    try expectEqual(CaptionRules.label(on: true, balance: 60, reserved: 1e30), "Captions \u{00B7} English")
 
     let allowed = try decode(CaptionReply.self, #"{"allowed":true,"billing_mode":"enforced","session_id":"s-1","lease_expires_at":"2026-10-05T12:01:30.000Z","unlimited":false,"remaining_seconds":540,"heartbeat_seconds":30}"#)
     let now = try require(CaptionRules.isoDate("2026-10-05T12:00:00Z"))
@@ -4805,6 +4892,8 @@ func liveCaptionBlocks() throws {
     let slow = CaptionRules.timed("A short line", at: 0, spokenSeconds: 30)
     try expectEqual(slow.first?.end, 7, "seven at most")
     let two = CaptionRules.timed(long, at: 100, spokenSeconds: 12)
+    try expect(two.count >= 2, "the long text is more than one cue")
+    try expectEqual(two.map(\.text), CaptionRules.blocks(long), "every block is timed, none dropped")
     try expectEqual(two.first?.start, 100)
     for (a, b) in zip(two, two.dropFirst()) { try expectEqual(b.start, a.end, "blocks follow one another") }
 }
@@ -4982,7 +5071,8 @@ func readingTitleSplitting() throws {
     try expectEqual(split("Cinema 5 (April May 1976)")?.base, "Cinema 5")
     try expectEqual(split("Cinema 5 (April May 1976)")?.label, "April May 1976")
     try expectEqual(split("Archie (Arabic)")?.label, "Arabic")
-    try expectEqual(split("Al-Sa\u{02BF}at (Urdu), part 1")?.base, "Al-Sa\u{02BF}at (Urdu), part 1".components(separatedBy: " (")[0] == "" ? "" : split("Al-Sa\u{02BF}at (Urdu), part 1")?.base)
+    try expectEqual(split("Al-Sa\u{02BF}at (Urdu), part 1")?.base, "Al-Sa\u{02BF}at (Urdu)")
+    try expectEqual(split("Al-Sa\u{02BF}at (Urdu), part 1")?.label, "part 1")
     // The em dash and the en dash both separate; a bare title does not.
     try expectEqual(split("Family \u{2014} June")?.label, "June")
     try expectEqual(split("Family \u{2013} June")?.base, "Family")
@@ -5163,6 +5253,9 @@ func readingPageAnswers() throws {
     try expectEqual(RRPageOutcome.decide(RRPageAnswer.parse(status: 503, body: Data(#"{"error":"storage unavailable"}"#.utf8))), .unavailable)
     try expectEqual(RRPageOutcome.decide(RRPageAnswer.parse(status: 500, body: Data("<html>".utf8))), .unavailable)
     try expectEqual(RRAccess.classify(nil), nil)
+    // A 200 with no address, or one on another host, is not a readable page: no "Free" line.
+    try expectEqual(RRAccess.classify(RRPageAnswer.parse(status: 200, body: Data("{}".utf8))), nil)
+    try expectEqual(RRAccess.classify(RRPageAnswer.parse(status: 200, body: Data(#"{"url":"https://evil.example/a.jpg"}"#.utf8))), nil)
     // An address on another host, or not https, is not an answer.
     for url in ["https://evil.example/a.jpg", "http://\(KJConfig.supabase.host!)/a.jpg", "//evil.example/a.jpg", "file:///etc/passwd"] {
         let foreign = RRPageAnswer.parse(status: 200, body: Data(#"{"url":"\#(url)"}"#.utf8))
@@ -5452,18 +5545,18 @@ func readingShelves() throws {
     {"modules":[{"key":"arabic","name":"Arabic","native":"x"},{"key":"urdu","name":"Urdu","native":null},{"key":"pashto","name":"Pashto"}],
      "shelves":[{"key":"children","name":"Children"},{"key":"romance","name":"Romance"},{"key":"cinema","name":"Cinema & Showbusiness"}],
      "assign":{"a":{"module":"urdu","shelf":"cinema"},"b":{"module":"urdu","shelf":"children"},"c":{"module":"urdu","shelf":"romance"},
-               "d":{"module":"arabic","shelf":"mystery"},"e":{"module":"urdu"},"f":{"module":null,"shelf":"cinema"}}}
+               "d":{"module":"arabic","shelf":"mystery"},"e":{"module":"urdu"},"f":{"module":null,"shelf":"cinema"},"h":{"module":"pashto","shelf":"romance"}}}
     """.utf8)))
-    let titles = [title("a"), title("b"), title("c"), title("d"), title("e"), title("f"), title("g")]
+    let titles = [title("a"), title("b"), title("c"), title("d"), title("e"), title("f"), title("g"), title("h")]
     let tabs = RRShelves.tabs(titles: titles, index: index, rights: ["b"])
     // Tabs follow the index's order, a language with nothing is not a tab, Unfiled closes the list.
-    try expectEqual(tabs.map(\.id), ["arabic", "urdu", "unfiled"])
+    try expectEqual(tabs.map(\.id), ["arabic", "urdu", "unfiled"], "pashto holds only a romance title: no tab with a count and no rows")
     try expectEqual(tabs[1].rows.map(\.id), ["children", "cinema", "unfiled"], "the index's shelf order, romance not offered, no shelf last")
     try expectEqual(tabs[1].rows.map(\.name), ["Children", "Cinema & Showbusiness", "Unfiled"])
     try expectEqual(tabs[0].rows.map(\.name), ["Mystery"], "a shelf the index does not define is named from its key, never printed raw")
     try expectEqual(tabs[2].rows[0].titles.map(\.slug), ["f", "g"], "no module, or none that exists, is unfiled")
     // Figures: the room's three, rights-held titles named beside and left out of them.
-    try expectEqual(tabs[1].depth, "3 titles \u{00B7} 6 issues \u{00B7} 60 pages \u{00B7} 1 cover-only, pending rights", "urdu holds a, b (held), c, e")
+    try expectEqual(tabs[1].depth, "2 titles \u{00B7} 4 issues \u{00B7} 40 pages \u{00B7} 1 cover-only, pending rights", "urdu shows a, b (held), e; c is on the romance shelf, which is not offered, so it is not counted")
     try expectEqual(RRShelves.depthLine([title("a", issues: 1, pages: 1)], rights: []), "1 title \u{00B7} 1 issue \u{00B7} 1 pages")
     try expectEqual(RRShelves.depthLine([title("a", issues: 1, pages: 0)], rights: []), "1 title \u{00B7} 1 issue", "no pages, no pages figure")
     // Without the index: one tab, a row per region, west to east, the unlabelled last.
@@ -5583,9 +5676,20 @@ func readingDirectionMatchesTheSite() throws {
     let site = Set(block.components(separatedBy: ",").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \n'\"")) }.filter { !$0.isEmpty })
     try expectEqual(site, RRDirection.rightToLeftRegions)
     try expect(site != RRDirection.rightToLeftRegions.subtracting(["persia"]), "the comparator can fail")
-    for slug in RRDirection.byIssue["molla-nasraddin"]!.except {
-        try expect(js.contains("'\(slug)'"), "the override lists \(slug)")
+    // Every override the site lists, not only the app's: a slug added or dropped on either side fails.
+    let table = try require(js.range(of: "const RR_DIRECTION_BY_ISSUE = {"), "RR_DIRECTION_BY_ISSUE in reading-room-app.js")
+    let end = try require(js[table.upperBound...].range(of: "function rrRtlFor"), "end of RR_DIRECTION_BY_ISSUE")
+    let body = String(js[table.upperBound..<end.lowerBound])
+    var siteExcept = Set<String>()
+    for piece in body.components(separatedBy: "new Set([").dropFirst() {
+        let list = piece.prefix { $0 != "]" }
+        for item in list.components(separatedBy: ",") {
+            let slug = item.trimmingCharacters(in: CharacterSet(charactersIn: " \n'\""))
+            if !slug.isEmpty { siteExcept.insert(slug) }
+        }
     }
+    try expectEqual(siteExcept, RRDirection.byIssue.values.reduce(into: Set<String>()) { $0.formUnion($1.except) })
+    try expect(body.contains("'molla-nasraddin': {\n    ltr: true"), "the site's Molla Nasredin default is left to right")
 }
 
 func readingDirectionRules() throws {
@@ -5610,6 +5714,8 @@ func bazaarShelvesMatchTheSite() throws {
     let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expectedPath))) as? [String: Any] ?? [:]
     let expected = raw.mapValues { $0 as? String }
     try expectEqual(expected.count, catalogue.products.count, "the fixture covers the same catalogue")
+    // The same products, not only the same number: a stale key would read as an unshelved nil below.
+    try expectEqual(Set(expected.keys), Set(catalogue.products.map(\.h)), "the fixture's keys are the catalogue's")
     var mismatched: [String] = []
     for product in catalogue.products {
         let mine = Bazaar.shelf(product)?.rawValue
@@ -5772,6 +5878,11 @@ func articleHTMLRules() throws {
     } else { try expect(false, "second block is a paragraph") }
     if case .image(_, let alt) = blocks[2] { try expectEqual(alt, "A \"scan\"") } else { try expect(false, "third block is the image") }
     try expectEqual(ArticleHTML.decodeEntities("&amp;lt; &#1606; &#x645;"), "&lt; \u{0646} \u{0645}", "an escaped entity stays escaped")
+    try expectEqual(ArticleHTML.decodeEntities("caf&eacute; &#12a;"), "caf\u{00E9} &#12a;", "a known entity decodes, an unreadable one stays as written")
+    try expectEqual(ArticleHTML.attribute("alt", in: #"data-alt="x" alt="Women's rights""#), "Women's rights", "an apostrophe in a quoted value; data-alt is not alt")
+    try expectEqual(ArticleHTML.attribute("href", in: "href=https://x"), "https://x", "an unquoted value")
+    try expectEqual(ArticleHTML.text("a<br>\nb"), "a\nb", "a source line break beside <br> is not a second break")
+    _ = ArticleHTML.inline(#"<a href="x" </a>"#)   // a tag with no closing bracket of its own must not trap
     // A link around a picture leaves no tag text behind (refute pass, 2026-10-27).
     let linked = ArticleHTML.blocks(#"<p><a href="https://cdn.shopify.com/x"><img src="https://cdn.shopify.com/y.jpg"></a></p><p>After.</p>"#)
     try expectEqual(linked, [.image(URL(string: "https://cdn.shopify.com/y.jpg")!, alt: nil), .paragraph(AttributedString("After."))])
@@ -5971,6 +6082,17 @@ func serverClockFloorKeepsAnAccurateDevice() throws {
     _ = ServerClock.apply(server: t0, sent: t0, received: t0)
 }
 
+func serverClockIgnoresASupersededRequest() throws {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    _ = ServerClock.apply(server: t0.addingTimeInterval(600), sent: t0, received: t0.addingTimeInterval(0.1))
+    // A request older than the newest one finishes late: its reading is not published.
+    let stale = ServerClock.generation - 1
+    try expectClose(ServerClock.apply(server: t0.addingTimeInterval(-900), sent: t0, received: t0, generation: stale), 600.45)
+    try expectClose(ServerClock.currentSkew, 600.45)
+    // The newest request does publish.
+    try expectEqual(ServerClock.apply(server: t0, sent: t0, received: t0, generation: ServerClock.generation), 0)
+}
+
 func serverClockReadsTheHTTPDateHeader() throws {
     let d = try expectNotNil(ServerClock.parseHTTPDate("Tue, 10 Nov 2026 07:02:54 GMT"))
     try expectEqual(d.timeIntervalSince1970, 1_794_294_174)
@@ -6050,35 +6172,57 @@ func aBurstOfFailuresStartsOneAsking() throws {
     try expect(counter.count == 2, "a later failure asks again")
 }
 
+func aRequestStartedOnTheOldRouteRetriesOnTheNewOne() throws {
+    let real = SupabaseRoute.decider
+    defer { SupabaseRoute.decider = real; SupabaseRoute.forgetAsking() }
+    SupabaseRoute.decider = { .proxy }
+    func ask(from route: SupabaseRoute.Path) -> Bool {
+        SupabaseRoute.forgetAsking()
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var answer = false
+        Task.detached { answer = await SupabaseRoute.reconsider(after: URLError(.cannotConnectToHost), from: route); done.signal() }
+        done.wait()
+        return answer
+    }
+    // The request left on direct and the proxy now answers: go again, whatever route the app holds now.
+    try expect(ask(from: .direct), "direct failed, proxy works")
+    // The request already left on the proxy: the proxy answering is not a new way.
+    try expect(!ask(from: .proxy), "proxy failed, proxy is not another route")
+}
+
 func aDroppedConnectionIsSentOnceMoreForARepeatableRequestOnly() throws {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StubDropProtocol.self]
     let session = URLSession(configuration: config)
     // The site's own address: not the project, so no route is reconsidered.
     let url = URL(string: "https://example.test/data/khajistan-tv/programming-2026-12.json")!
-    func run(_ method: String, drops: Int, error: URLError = URLError(.networkConnectionLost)) -> (status: Int?, requests: Int) {
+    func run(_ method: String, drops: Int, error: URLError = URLError(.networkConnectionLost)) throws -> (status: Int?, requests: Int) {
         StubDropProtocol.drops = drops; StubDropProtocol.requests = 0; StubDropProtocol.error = error
         var request = URLRequest(url: url); request.httpMethod = method
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var status: Int?
-        Task {
+        let task = Task {
             status = (try? await SupabaseRoute.data(for: request, session: session)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
             done.signal()
         }
-        done.wait()
+        // Bounded: a request that never finishes fails this case by name instead of hanging the run.
+        guard done.wait(timeout: .now() + 20) == .success else {
+            task.cancel()
+            throw Failure(description: "\(method) with \(drops) dropped connection(s) never finished")
+        }
         return (status, StubDropProtocol.requests)
     }
-    var r = run("GET", drops: 1)
+    var r = try run("GET", drops: 1)
     try expectEqual([r.status ?? -1, r.requests], [200, 2], "a GET whose connection dropped is sent again and answers")
-    r = run("GET", drops: 1, error: URLError(.secureConnectionFailed))
+    r = try run("GET", drops: 1, error: URLError(.secureConnectionFailed))
     try expectEqual([r.status ?? -1, r.requests], [200, 2], "a cut TLS handshake (-1200) too")
-    r = run("GET", drops: 2)
+    r = try run("GET", drops: 2)
     try expectEqual([r.status ?? -1, r.requests], [-1, 2], "once, not forever")
-    r = run("HEAD", drops: 1)
+    r = try run("HEAD", drops: 1)
     try expectEqual([r.status ?? -1, r.requests], [200, 2], "a HEAD too")
-    r = run("POST", drops: 1)
+    r = try run("POST", drops: 1)
     try expectEqual([r.status ?? -1, r.requests], [-1, 1], "a POST is never sent twice")
-    r = run("GET", drops: 1, error: URLError(.notConnectedToInternet))
+    r = try run("GET", drops: 1, error: URLError(.notConnectedToInternet))
     try expectEqual([r.status ?? -1, r.requests], [-1, 1], "no network is not a dropped connection")
     // The rule itself, for the project's own requests: no route open fails at once.
     let get = URLRequest(url: url), lost = URLError(.networkConnectionLost)
@@ -6151,26 +6295,29 @@ func serverClockKeepsNoFailedReadingAndForceReplacesAnOldOne() throws {
     let http = DateFormatter()
     http.locale = Locale(identifier: "en_US_POSIX"); http.timeZone = TimeZone(identifier: "GMT")
     http.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-    func run(force: Bool) -> TimeInterval {
+    func run(force: Bool) throws -> TimeInterval {
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var out: TimeInterval = .nan
-        Task { out = await ServerClock.sync(clockFile: file, session: session, force: force); done.signal() }
-        done.wait()
+        let task = Task { out = await ServerClock.sync(clockFile: file, session: session, force: force); done.signal() }
+        guard done.wait(timeout: .now() + 20) == .success else {
+            task.cancel()
+            throw Failure(description: "ServerClock.sync(force: \(force)) never returned")
+        }
         return out
     }
     _ = ServerClock.apply(server: Date(), sent: Date(), received: Date())      // start from 0
     StubClockProtocol.dateHeader = nil
-    try expectEqual(run(force: true), 0, "no answer keeps the device clock")
+    try expectEqual(try run(force: true), 0, "no answer keeps the device clock")
     // The failure was not kept: an ordinary call asks again, and takes the server's +10 min.
     StubClockProtocol.dateHeader = http.string(from: Date().addingTimeInterval(600))
-    try expectClose(run(force: false), 600, tolerance: 1.5)
+    try expectClose(try run(force: false), 600, tolerance: 1.5)
     // A held reading answers without a request.
     let asked = StubClockProtocol.requests
-    try expectClose(run(force: false), 600, tolerance: 1.5)
+    try expectClose(try run(force: false), 600, tolerance: 1.5)
     try expectEqual(StubClockProtocol.requests, asked)
     // Back on the screen with the device set right: force replaces the old skew.
     StubClockProtocol.dateHeader = http.string(from: Date())
-    try expectEqual(run(force: true), 0)
+    try expectEqual(try run(force: true), 0)
 }
 
 
@@ -6828,8 +6975,8 @@ func visualizerNoArrangementShutsAPieceOut() throws {
                             if how == .shown { lastShown[i] = k }
                             for j in 0..<count {
                                 // Every piece, failing or not, keeps being tried: a file or a link can come back.
-                                // k - lastTry[j] - 1 is the number of tries the others had since this piece's last one.
-                                try expect(k - lastTry[j] - 1 <= wait, "\(name()): the others had \(k - lastTry[j] - 1) tries since \(ids[j]) was last tried (limit \(wait))")
+                                // k - lastTry[j] is the number of draws, this one included, since this piece's last try (0 for the piece just drawn).
+                                try expect(k - lastTry[j] <= wait, "\(name()): the others had \(k - lastTry[j]) tries since \(ids[j]) was last tried (limit \(wait))")
                                 // (a) A piece that works is shown.
                                 if eventually[j] {
                                     try expect(k - lastShown[j] <= gap, "\(name()): \(ids[j]) works and was not shown for \(k - lastShown[j]) tries (limit \(gap))")
@@ -6915,6 +7062,7 @@ let tests: [(String, () throws -> Void)] = [
     ("pnvNextLapNeverRepeatsAtTheSeam", pnvNextLapNeverRepeatsAtTheSeam),
     ("serverClockCorrectsASlowDevice", serverClockCorrectsASlowDevice),
     ("serverClockFloorKeepsAnAccurateDevice", serverClockFloorKeepsAnAccurateDevice),
+    ("serverClockIgnoresASupersededRequest", serverClockIgnoresASupersededRequest),
     ("serverClockReadsTheHTTPDateHeader", serverClockReadsTheHTTPDateHeader),
     ("serverClockKeepsNoFailedReadingAndForceReplacesAnOldOne", serverClockKeepsNoFailedReadingAndForceReplacesAnOldOne),
     ("nowPlayingReadsTheRPC", nowPlayingReadsTheRPC),
@@ -6990,6 +7138,8 @@ let tests: [(String, () throws -> Void)] = [
     ("nextSlot rolls over every kind of day end", nextSlotRollsOverEveryKindOfDayEnd),
     ("Return time looks past tomorrow, and says the day a day or more off", returnTimeLooksPastTomorrow),
     ("Return time weighs each strip by its own day", returnTimeWeighsEachStripByItsOwnDay),
+    ("A late-filed strip does not hide an earlier strip on the next day", aLateFiledStripDoesNotHideAnEarlierStripOnTheNextDay),
+    ("A carried strip gives way when the day's own strip starts", aCarriedStripGivesWayWhenTheDaysOwnStripStarts),
     ("Up next names only a strip under a day away", upNextNamesOnlyAStripUnderADayAway),
     ("following() reads Up next from the clock", followingReadsUpNextFromTheClock),
     ("Up next crosses the month end from next_day", upNextCrossesTheMonthEndFromNextDay),
@@ -7011,6 +7161,7 @@ let tests: [(String, () throws -> Void)] = [
     ("A dropped connection is sent once more, for GET and HEAD only", aDroppedConnectionIsSentOnceMoreForARepeatableRequestOnly),
     ("A player is retuned only for the network, never past a refusal", aPlayerIsRetunedOnlyForTheNetwork),
     ("A burst of failed requests starts one network check, not one each", aBurstOfFailuresStartsOneAsking),
+    ("A request started on the old route retries on the new one", aRequestStartedOnTheOldRouteRetriesOnTheNewOne),
     ("The differential comparator can fail", differentialComparatorCanFail),
     ("Edges and the end of the grid", stationClockEdgesAndTheEndOfTheGrid),
     ("following() at every fixture instant", followingAgreesWithTheRosterAtEveryFixtureInstant),
@@ -7418,6 +7569,7 @@ func pnvNextLapNeverRepeatsAtTheSeam() throws {
         let lap = PnvReel.nextLap(rows, after: "a")
         try expect(lap.first?.id != "a", "a lap never opens on the object just shown")
         try expectEqual(Set(lap.map(\.id)), ["a", "b", "c"], "a lap holds every object once")
+        try expectEqual(lap.count, rows.count, "a lap holds no object twice")
     }
     // One object: nothing else to show, so it repeats (negative case of the swap).
     try expectEqual(PnvReel.nextLap([row("a")], after: "a").map(\.id), ["a"])

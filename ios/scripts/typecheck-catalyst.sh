@@ -16,8 +16,9 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$HERE/Khajistan"
 SDK=$(xcrun --show-sdk-path)
 WORK=${TMPDIR:-/tmp}/khajistan-ios-typecheck
-OUT="$WORK/src"
-rm -rf "$OUT"; mkdir -p "$OUT" "$WORK/module-cache"
+mkdir -p "$WORK/module-cache"
+OUT=$(mktemp -d "$WORK/src.XXXXXX")   # one per run, so two checks never share sources
+trap 'rm -rf "$OUT"' EXIT
 find -L "$SRC" -name '*.swift' | while read -r f; do
   rel=${f#$SRC/}; mkdir -p "$OUT/$(dirname "$rel")"
   sed -E -e 's/@State([^A-Za-z]|$)/@KJShimState\1/g' -e 's/([^A-Za-z_.])State\(/\1KJShimState(/g' "$f" > "$OUT/$rel"

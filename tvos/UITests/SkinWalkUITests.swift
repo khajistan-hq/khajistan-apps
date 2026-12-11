@@ -63,13 +63,14 @@ final class SkinWalkUITests: XCTestCase {
             shot("\(skin)-1-receiver", app)
             XCUIRemote.shared.press(.select)
             let channels = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'channel-'"))
-            if channels.firstMatch.waitForExistence(timeout: 60) {
+            XCTAssertTrue(channels.firstMatch.waitForExistence(timeout: 60), "\(skin): the region must list its channels")
+            do {
                 let focusedChannel = channels.matching(NSPredicate(format: "hasFocus == true")).firstMatch
                 for _ in 0..<8 where !focusedChannel.exists { XCUIRemote.shared.press(.down) }
                 shot("\(skin)-2-channels", app)
                 XCUIRemote.shared.press(.select)
                 let state = app.staticTexts["playerState"]
-                _ = state.waitForExistence(timeout: 20)
+                XCTAssertTrue(state.waitForExistence(timeout: 20), "\(skin): Select on a channel must open the player")
                 // Past the opening flight; then Up wakes the overlay, which hides 2.6 s into play,
                 // and lights its first control (a click is the next channel since 2026-11-28).
                 Thread.sleep(forTimeInterval: 8)

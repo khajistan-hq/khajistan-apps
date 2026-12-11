@@ -464,7 +464,11 @@ private struct LiveSection: View {
     /// The region's television and radio shard, and its camera shard when it opens on cameras.
     private func loadRegion(force: Bool = false) async {
         let dial = model.receiver.dialID
-        guard force || loadedRegion != selected || loadedDial != dial else { return }
+        guard force || loadedRegion != selected || loadedDial != dial else {
+            // Back on the region already on screen: a load for another region may have left the loader up.
+            loading = false
+            return
+        }
         let region = selected
         // The loader goes up before the index is read: after a password change the list on
         // screen is the other dial's, and must not be tapped while the new one is read.
@@ -489,11 +493,15 @@ private struct LiveSection: View {
             } else {
                 medium = hasCameras ? "camera" : "tv"
             }
-            if medium == "camera" { await loadCameras() }
+            if medium == "camera" {
+                await loadCameras()
+                // The camera download can outlast a region change: only the region on screen may claim the list.
+                guard !Task.isCancelled, region == selected, dial == model.receiver.dialID else { return }
+            }
             loadedRegion = region
             loadedDial = dial
             // The list arrives below the strip, out of VoiceOver's way: say that it did.
-            UIAccessibility.post(notification: .announcement, argument: "\(regionLabel): \(list.count) channels")
+            UIAccessibility.post(notification: .announcement, argument: "\(regionLabel): \(medium == "camera" ? cameraChannels.count : list.count) channels")
         } catch {
             // A dial change cancels the region download under way; the run it started shows its own.
             if Task.isCancelled || region != selected || dial != model.receiver.dialID { return }
@@ -511,7 +519,8 @@ private struct LiveSection: View {
             cameraChannels = list
             camerasLoaded = true
         } catch {
-            if Task.isCancelled { return }
+            // A request for a region the reader has left must not replace this region's list.
+            if Task.isCancelled || region != selected { return }
             listError = error.localizedDescription
         }
     }
@@ -666,12 +675,18 @@ private struct CamerasSection: View {
                             }
                         } else if failed.contains(region.id) {
                             Text("These cameras did not load.").kjSmall(faint: true)
+                            Button { failed.remove(region.id); Task { await load(region.id) } } label: { Text("Try again").kjKicker() }
+                                .buttonStyle(HouseButtonStyle(solid: true))
                         } else {
                             TuningLoader("Loading\u{2026}").frame(maxWidth: .infinity, minHeight: 60)
                         }
                     }
                     .task { await load(region.id) }
                 }
+            } else if let message = model.receiver.indexError {
+                Text(message).kjBody()
+                Button { Task { await model.receiver.loadIndex() } } label: { Text("Try again").kjKicker() }
+                    .buttonStyle(HouseButtonStyle(solid: true))
             } else {
                 TuningLoader("Loading the receiver\u{2026}").frame(maxWidth: .infinity, minHeight: 120)
             }

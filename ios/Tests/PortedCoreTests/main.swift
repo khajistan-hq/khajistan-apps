@@ -385,6 +385,7 @@ func eligibilityKeepsADuplicateOnceAndSortsByName() throws {
     ]
     let result = ReceiverRules.eligible(channels, controls: .empty)
     try expectEqual(result.map(\.id).filter { $0.hasPrefix("dup") }.sorted(), ["dup", "dup2"])
+    try expectEqual(result.first { $0.id == "dup2" }?.healthStatus, "online")
     try expectEqual(result.count, 7)
     try expectEqual(result.map(\.name), ["Alpha", "beta", "Dup", "Dup Two", "Radio 2", "Radio 10", "zeta"])
     try expectEqual(ReceiverRules.eligible([], controls: .empty).count, 0)
@@ -1099,8 +1100,9 @@ func mismatches(_ p: Programming, _ c: Fixture.Case) -> [String] {
     check("nextStart", air.nextStart, want.nextStart)
     check("slotStart", air.slot.start, want.slotStart)
     check("slotStartMinute", air.slot.start_minute, want.slotStartMinute)
-    if abs(air.into - want.into) > 1e-6 { out.append("into: swift \(air.into), js \(want.into)") }
-    if abs(air.seekTo - want.seekTo) > 1e-6 { out.append("seekTo: swift \(air.seekTo), js \(want.seekTo)") }
+    // Written so a NaN on either side is a mismatch, not agreement.
+    if !(abs(air.into - want.into) <= 1e-6) { out.append("into: swift \(air.into), js \(want.into)") }
+    if !(abs(air.seekTo - want.seekTo) <= 1e-6) { out.append("seekTo: swift \(air.seekTo), js \(want.seekTo)") }
     return out
 }
 
@@ -1139,12 +1141,14 @@ func differentialComparatorCanFail() throws {
         Fixture.Case(nowMs: c.nowMs, channel: c.channel, expect: edit(want))
     }
     func with(channelId: String? = nil, date: String? = nil, programmeId: String? = nil, rosterIndex: Int? = nil, into: Double? = nil,
-              seekTo: Double? = nil, startLabel: String? = nil, endLabel: String? = nil, nextStart: String?? = nil) -> Fixture.Case {
+              seekTo: Double? = nil, startLabel: String? = nil, endLabel: String? = nil, nextStart: String?? = nil,
+              slotStart: String? = nil, slotStartMinute: Int? = nil) -> Fixture.Case {
         bent { e in
             Fixture.Case.Expect(channelId: channelId ?? e.channelId, date: date ?? e.date, programmeId: programmeId ?? e.programmeId,
                                 rosterIndex: rosterIndex ?? e.rosterIndex, into: into ?? e.into, seekTo: seekTo ?? e.seekTo,
                                 startLabel: startLabel ?? e.startLabel, endLabel: endLabel ?? e.endLabel,
-                                nextStart: nextStart ?? e.nextStart, slotStart: e.slotStart, slotStartMinute: e.slotStartMinute)
+                                nextStart: nextStart ?? e.nextStart, slotStart: slotStart ?? e.slotStart,
+                                slotStartMinute: slotStartMinute ?? e.slotStartMinute)
         }
     }
     let bends: [(String, Fixture.Case)] = [
@@ -1152,6 +1156,7 @@ func differentialComparatorCanFail() throws {
         ("rosterIndex", with(rosterIndex: want.rosterIndex + 1)), ("into", with(into: want.into + 0.01)),
         ("seekTo", with(seekTo: want.seekTo + 0.01)), ("startLabel", with(startLabel: "99:99")), ("endLabel", with(endLabel: "99:99")),
         ("nextStart", with(nextStart: .some(nil))), ("nextStart value", with(nextStart: .some("99:99"))),
+        ("slotStart", with(slotStart: "99:99")), ("slotStartMinute", with(slotStartMinute: want.slotStartMinute + 1)),
         ("off air expected", Fixture.Case(nowMs: c.nowMs, channel: c.channel, expect: nil)),
     ]
     for (name, bad) in bends {
@@ -1395,7 +1400,7 @@ func realProgrammingDecodesInEveryMonth() throws {
                                "\(month) \(day.date) \(slot.start): a roster index is out of range")
                     // A strip starts inside its own day and may run past midnight (2026-11-08), never
                     // into a third day.
-                    try expect(slot.startSecond >= 0 && slot.lengthSeconds > 0
+                    try expect(slot.startSecond >= 0 && slot.startSecond < StationClock.daySeconds && slot.lengthSeconds > 0
                                && slot.endSecond <= 2 * StationClock.daySeconds, "\(month) \(day.date) \(slot.start): a strip out of its day")
                     try expect(p.shows[slot.show] != nil, "\(month): slot names an unknown show \(slot.show)")
                     try expectEqual(StationClock.clockLabel(slot.start_minute), slot.start, "\(month) \(day.date)")
@@ -1457,6 +1462,9 @@ func realProgrammingClockInvariants() throws {
             let left = try require(StationClock.secondsLeft(in: air, at: t))
             try expect(StationClock.secondsLeft(in: air, at: t.addingTimeInterval(Double(left))) == nil, "the strip is over after secondsLeft")
             if left > 1 { try expect(StationClock.secondsLeft(in: air, at: t.addingTimeInterval(Double(left - 1))) != nil) }
+            try expect(air.slot.programmes.indices.contains(air.rosterIndex)
+                       && p.programme_order.indices.contains(air.slot.programmes[air.rosterIndex]),
+                       "\(iso) \(air.startLabel): roster index \(air.rosterIndex) is out of range")
             try expectEqual(p.programme_order[air.slot.programmes[air.rosterIndex]], air.programmeId)
             try expect(air.into >= 0 && air.into < StationClock.runSeconds(programme), "into \(air.into) of \(StationClock.runSeconds(programme))")
             try expectClose(air.seekTo, (programme.clean_start ?? 0) + air.into, tolerance: 1e-9)

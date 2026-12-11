@@ -64,15 +64,18 @@ fi
 RECORD="${KJ_TV_RECORD:-$HOME/.kj-tv-installed}"
 HEAD_SHA=$(git -C "$ROOT" rev-parse HEAD)
 [ -z "$(git -C "$ROOT" status --porcelain -- .)" ] || { echo "Uncommitted changes under tvos/. Commit first: the record names a commit." >&2; exit 1; }
-if [ -s "$RECORD" ] && [ "${KJ_TV_ALLOW_OLDER:-0}" != 1 ]; then
-  LAST=$(cut -d' ' -f1 "$RECORD")
-  if ! git -C "$ROOT" merge-base --is-ancestor "$LAST" "$HEAD_SHA" 2>/dev/null; then
-    echo "REFUSED: this build ($(git -C "$ROOT" rev-parse --short HEAD)) does not contain the build on the Apple TV:" >&2
-    echo "  $(cat "$RECORD")" >&2
-    echo "Merge that commit into this branch first (git merge $LAST), then install." >&2
-    exit 1
+check_not_older() {
+  if [ -s "$RECORD" ] && [ "${KJ_TV_ALLOW_OLDER:-0}" != 1 ]; then
+    LAST=$(cut -d' ' -f1 "$RECORD")
+    if ! git -C "$ROOT" merge-base --is-ancestor "$LAST" "$HEAD_SHA" 2>/dev/null; then
+      echo "REFUSED: this build ($(git -C "$ROOT" rev-parse --short HEAD)) does not contain the build on the Apple TV:" >&2
+      echo "  $(cat "$RECORD")" >&2
+      echo "Merge that commit into this branch first (git merge $LAST), then install." >&2
+      exit 1
+    fi
   fi
-fi
+}
+check_not_older   # early, so a refused build does not spend minutes compiling first
 
 # The store's four sections (Receiver, Transmission, Screening Room, Account) unless KJ_FULL=1:
 # the owner's Apple TV carries what the store build carries (owner, 2026-11-04).
@@ -86,6 +89,20 @@ xcodebuild -project "$ROOT/KhajistanTV.xcodeproj" -scheme KhajistanTV -configura
   -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS="$CONDITIONS" build
 APP="$WORK/DerivedData/Build/Products/Release-appletvos/KhajistanTV.app"
+# Two sessions can both pass the early check above. Take a lock (mkdir is atomic), check again
+# against the record as it is now, then install and write the record before anyone else may.
+# A lock left by a killed session: remove the directory named in the message.
+LOCK="$RECORD.lock"
+TRIES=0
+until mkdir "$LOCK" 2>/dev/null; do
+  TRIES=$((TRIES + 1))
+  [ "$TRIES" -le 60 ] || { echo "Another install holds $LOCK. If none is running, remove that directory." >&2; exit 1; }
+  echo "Another install is running; waiting ($TRIES/60)..." >&2
+  sleep 5
+done
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+trap 'exit 1' HUP INT TERM
+check_not_older
 xcrun devicectl device install app --device "$DEVICE" "$APP"
 echo "$HEAD_SHA $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(date '+%Y-%m-%d %H:%M')" > "$RECORD"
 xcrun devicectl device process launch --device "$DEVICE" com.khajistan.tv

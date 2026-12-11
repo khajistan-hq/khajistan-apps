@@ -40,6 +40,8 @@ struct ReadingReaderView: View {
     @State private var showSignIn = false
     @State private var loadTask: Task<Void, Never>?
     @State private var fellBackToStart = false
+    /// The page map and the content warnings have landed: no page opens before then, so none shows without its curtain.
+    @State private var ready = false
     @State private var hideTask: Task<Void, Never>?
     /// The controls: the band, the page line and the strip of pages. Down brings them, Menu puts them away.
     @State private var chrome = false
@@ -319,7 +321,9 @@ struct ReadingReaderView: View {
 
     private var backToPreview: some View {
         Button {
-            show(max(1, (blockedFrom ?? 2) - 1))
+            // Page 1 is always in the preview. The page before the first refusal is not known to be:
+            // a jump to page 10 refuses at 10, and page 9 would be refused too (2026-12-11).
+            show(1)
         } label: {
             Text("\u{2190} Back to free preview").kjKicker()
         }
@@ -433,6 +437,8 @@ struct ReadingReaderView: View {
         let at = position
         Task {
             try? await Task.sleep(for: .milliseconds(120))
+            // Menu in the meantime closed the strip; focus does not go to a page that is not there (2026-12-11).
+            guard chrome else { return }
             focus = .thumb(at)
             await store.signThumbnails(issue, stored: stored)
         }
@@ -478,6 +484,7 @@ struct ReadingReaderView: View {
         pages = max(resolved.pages, 1)
         map = resolved.map
         flags = await own.merging(await card) { first, _ in first }
+        ready = true
         show(startPage)
     }
 
@@ -490,6 +497,8 @@ struct ReadingReaderView: View {
     }
 
     private func show(_ target: Int) {
+        // Turns made while the map and warnings load wait for them (2026-12-11); open() shows the first page.
+        guard ready else { return }
         loadTask?.cancel()
         shownUntil = nil
         position = min(max(1, target), pages)

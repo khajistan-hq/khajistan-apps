@@ -17,6 +17,8 @@ struct ReceiverGuide: View {
     let title: String
     let turns: Bool
     let loading: Bool
+    /// The fetch failed; an empty list then is not an empty region.
+    var failed = false
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -68,6 +70,9 @@ struct ReceiverGuide: View {
                 .overlay(alignment: .topLeading) {
                     if loading {
                         Text("Loading").kjSmall().padding(.horizontal, 14).padding(.top, 20)
+                    } else if failed {
+                        Text("The channels did not load. Press Select to try again.").kjSmall()
+                            .padding(.horizontal, 14).padding(.top, 20)
                     } else if list.isEmpty {
                         Text("No \(ReceiverRules.mediumLabel(medium).lowercased()) in \(title).").kjSmall()
                             .padding(.horizontal, 14).padding(.top, 20)

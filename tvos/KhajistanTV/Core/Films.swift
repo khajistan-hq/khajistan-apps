@@ -176,8 +176,9 @@ enum Films {
     ]
 
     static func variant(_ kind: String, _ price: Double?) -> String? {
-        guard let price, price == price.rounded() else { return nil }
-        return variants[kind]?[Int(price)]
+        // Int(exactly:) so a price like 1e20 is no SKU instead of a trap (CodeRabbit, 2026-12-11).
+        guard let price, let whole = Int(exactly: price) else { return nil }
+        return variants[kind]?[whole]
     }
 
     static let faultText = "Playback is unavailable \u{2014} a fault on our side, not with your access. If you need this film now, write to info@khajistan.com"

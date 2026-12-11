@@ -15,6 +15,12 @@ final class SavesStore {
     private(set) var collections: [PnvCollection] = []
     @ObservationIgnored private var loadedFor: String?
     @ObservationIgnored private var loading: Task<Void, Never>?
+    /// The account the read in flight is for: a caller for another account does not join it.
+    @ObservationIgnored private var loadingFor: String?
+    /// The account `collections` was read for, apart from the saves: a failed collections read is
+    /// asked again (at most every 30 s) while the saves stay as read.
+    @ObservationIgnored private var collectionsFor: String?
+    @ObservationIgnored private var collectionsTriedAt = Date.distantPast
     /// Refs with a change on its way.
     @ObservationIgnored private var busy: Set<String> = []
     /// Collections with a change on its way: a second tap waits for none and changes nothing.
@@ -34,33 +40,48 @@ final class SavesStore {
     /// Reads the account's saves, once per account. One read at a time; a failed read leaves the
     /// saves unknown, and nothing is drawn or toggled on an unknown answer.
     func load() async {
-        guard let userId = auth.session?.userId else { refs = []; rows = []; collections = []; loadedFor = nil; return }
-        if loadedFor == userId { return }
-        if let running = loading { return await running.value }
+        guard let userId = auth.session?.userId else {
+            refs = []; rows = []; collections = []; loadedFor = nil; collectionsFor = nil; return
+        }
+        if loadedFor == userId, collectionsFor == userId || Date().timeIntervalSince(collectionsTriedAt) < 30 { return }
+        if let running = loading {
+            if loadingFor == userId { return await running.value }
+            // One read at a time, but another account's read is not this account's: wait, then ask.
+            await running.value
+            guard auth.session?.userId == userId else { return }
+            if loadedFor == userId, collectionsFor == userId { return }
+            if let next = loading, next != running { return await next.value }
+        }
         let task = Task { await read(userId) }
         loading = task
+        loadingFor = userId
         await task.value
-        loading = nil
+        if loading == task { loading = nil; loadingFor = nil }
     }
 
     private func read(_ userId: String) async {
         // Another account's saves are never shown while this one's are read.
-        if loadedFor != userId { refs = []; rows = []; collections = [] }
-        guard let token = try? await auth.validAccessToken(),
-              let request = PassportSaves.listRequest(userId: userId, accessToken: token),
-              let (data, response) = try? await urlSession.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let rows = try? JSONDecoder().decode([PassportSave].self, from: data),
-              auth.session?.userId == userId else { return }
-        refs = Set(rows.map(\.object_ref))
-        self.rows = rows
-        loadedFor = userId
+        if loadedFor != userId { refs = []; rows = []; collections = []; collectionsFor = nil }
+        guard let token = try? await auth.validAccessToken() else { return }
+        if loadedFor != userId {
+            guard let request = PassportSaves.listRequest(userId: userId, accessToken: token),
+                  let (data, response) = try? await urlSession.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let rows = try? JSONDecoder().decode([PassportSave].self, from: data),
+                  auth.session?.userId == userId else { return }
+            refs = Set(rows.map(\.object_ref))
+            self.rows = rows
+            loadedFor = userId
+        }
+        guard collectionsFor != userId else { return }
+        collectionsTriedAt = Date()
         if let request = PassportSaves.collectionsRequest(userId: userId, accessToken: token),
            let (data, response) = try? await urlSession.data(for: request),
            (response as? HTTPURLResponse)?.statusCode == 200,
            let found = try? JSONDecoder().decode([PnvCollection].self, from: data),
            auth.session?.userId == userId {
             collections = found
+            collectionsFor = userId
         }
     }
 
@@ -143,12 +164,14 @@ final class SavesStore {
     /// the collection stays as it was.
     @discardableResult
     func toggle(pnvKey key: String, in collectionId: String) async -> Bool {
-        guard known, !busyCollections.contains(collectionId),
-              let userId = auth.session?.userId, let token = try? await auth.validAccessToken(),
-              // Found after the wait for the token: the list may have changed during it.
-              let held = collections.first(where: { $0.id == collectionId }) else { return false }
+        guard known, !busyCollections.contains(collectionId) else { return false }
+        // Taken before the first wait: a second tap during the token wait changes nothing.
         busyCollections.insert(collectionId)
         defer { busyCollections.remove(collectionId) }
+        guard let userId = auth.session?.userId, let token = try? await auth.validAccessToken(),
+              auth.session?.userId == userId,
+              // Found after the wait for the token: the list may have changed during it.
+              let held = collections.first(where: { $0.id == collectionId }) else { return false }
         let keys = held.media_keys.contains(key) ? held.media_keys.filter { $0 != key } : [key] + held.media_keys
         guard let request = PassportSaves.collectionUpdateRequest(userId: userId, id: held.id, keys: keys, accessToken: token),
               let (data, response) = try? await urlSession.data(for: request),
@@ -217,6 +240,8 @@ final class SavesStore {
         // A unique-key refusal (23505) means the account already holds it, the state wanted.
         if code == 201 || code == 204 { return true }
         if code == 409, let body = reply?.0, String(decoding: body, as: UTF8.self).contains("23505") { return true }
+        // Another account's saves are not this change's to undo.
+        guard auth.session?.userId == userId, loadedFor == userId else { return false }
         refs.remove(ref)
         rows.removeAll { $0.object_ref == ref }
         return false
@@ -232,6 +257,8 @@ final class SavesStore {
         rows.removeAll { all.contains($0.object_ref) }
         let code = (try? await urlSession.data(for: request)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode } ?? 0
         if code == 200 || code == 204 { return true }
+        // Another account's saves are not this change's to put back.
+        guard auth.session?.userId == userId, loadedFor == userId else { return false }
         refs.formUnion(held)
         // Back in their places, keeping any save or unsave made by another press meanwhile.
         let now = Set(rows.map(\.object_ref))

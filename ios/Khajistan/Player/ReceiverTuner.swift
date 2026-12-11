@@ -50,6 +50,7 @@ final class ReceiverTuner {
     @ObservationIgnored private var destination: Channel?
     @ObservationIgnored private var tuneTask: Task<Void, Never>?
     @ObservationIgnored private var changeTask: Task<Void, Never>?
+    @ObservationIgnored private var stallCoverTask: Task<Void, Never>?
     /// True while a channel opens or changes: those flows cover and uncover the picture themselves.
     @ObservationIgnored private var changing = false
     /// When the last change settled. A stream often stalls once just after it starts; covering
@@ -229,6 +230,7 @@ final class ReceiverTuner {
                 captions.suspendForPlaybackInterruption()
                 tuneTask?.cancel()
                 changeTask?.cancel()
+                destination = nil
                 controller.stop()
                 controller.state = .paused
                 clips.uncover()
@@ -346,11 +348,13 @@ final class ReceiverTuner {
     func playerStateChanged(from old: PlayerController.State, to new: PlayerController.State) {
         // Before the change guard: the first play after a retune is what brings carried CC back.
         if new == .playing, source != nil { captions.playbackResumed() }
+        if new != .tuning { stallCoverTask?.cancel() }
         guard !changing, source != nil else { return }
         if old == .playing && new == .tuning, Date().timeIntervalSince(settledAt) > 3 {
-            Task {
+            stallCoverTask?.cancel()
+            stallCoverTask = Task {
                 try? await Task.sleep(for: .seconds(1))
-                if !changing, player.state == .tuning, transmissionIsOnAir { clips.cover(caption: caption) }
+                if !Task.isCancelled, !changing, player.state == .tuning, transmissionIsOnAir { clips.cover(caption: caption) }
             }
         } else if clips.coverage > 0, new == .playing || Self.isFailure(new) {
             // A stall that runs out fails (PlayerController.watchForStall): the reason must not

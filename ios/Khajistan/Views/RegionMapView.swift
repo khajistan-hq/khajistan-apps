@@ -34,7 +34,7 @@ struct RegionMapView: View {
             // never fired.
             .modifier(DialPress.Attached(enabled: onScrub != nil, hold: Self.pressToScrub,
                                          tapped: { point in if let id = layout.region(at: point, in: map) { onTap(id) } },
-                                         moved: { scrub(to: $0, layout) }, ended: endScrub))
+                                         moved: { scrub(to: $0, layout) }, ended: { endScrub(tune: $0) }))
         }
         .aspectRatio(CGFloat(map.viewBox.width / map.viewBox.height), contentMode: .fit)
         .accessibilityHidden(true)
@@ -47,11 +47,12 @@ struct RegionMapView: View {
         onScrub?(id)
     }
 
-    private func endScrub() {
+    private func endScrub(tune: Bool) {
         let chosen = passing
         passing = nil
         onScrub?(nil)
-        if let chosen { onTap(chosen) }
+        // A touch the system cancelled never lifted on a region: it tunes nothing.
+        if tune, let chosen { onTap(chosen) }
     }
 }
 
@@ -63,7 +64,7 @@ private struct DialPress {
         let hold: TimeInterval
         let tapped: (CGPoint) -> Void
         let moved: (CGPoint) -> Void
-        let ended: () -> Void
+        let ended: (Bool) -> Void
 
         func body(content: Content) -> some View {
             if #available(iOS 18.0, *), enabled {
@@ -91,7 +92,7 @@ private struct DialPress {
     struct Recognizer: UIGestureRecognizerRepresentable {
         let hold: TimeInterval
         let moved: (CGPoint) -> Void
-        let ended: () -> Void
+        let ended: (Bool) -> Void
 
         func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
             let press = UILongPressGestureRecognizer()
@@ -105,7 +106,8 @@ private struct DialPress {
         func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
             switch recognizer.state {
             case .began, .changed: moved(context.converter.localLocation)
-            case .ended, .cancelled, .failed: ended()
+            case .ended: ended(true)
+            case .cancelled, .failed: ended(false)
             default: break
             }
         }

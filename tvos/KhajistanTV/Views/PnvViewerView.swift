@@ -457,7 +457,10 @@ struct PnvViewerView: View {
         let key = current.media_key
         Task {
             await model.saves.load()
-            saveNote = await model.saves.toggle(pnvKey: key) ? nil : "That did not save. Try again."
+            let saved = await model.saves.toggle(pnvKey: key)
+            // The note belongs to the object that was saved; one stepped away from has no use of it (2026-12-11).
+            guard current.media_key == key else { return }
+            saveNote = saved ? nil : "That did not save. Try again."
         }
     }
 
@@ -685,13 +688,17 @@ struct PnvViewerView: View {
             // Reel comes round to the last loaded.
             if index < 0, videosOnly { index = items.count - 1 }
             if index >= items.count {
-                guard store.feed(feedKey).isDone else { return }
+                // An automatic step whose next page failed comes round to the first loaded video,
+                // so the Reel plays on instead of stopping on a finished one (2026-12-11). A page
+                // still on its way is not a failure, and waits as before.
+                guard store.feed(feedKey).isDone || (automatic && store.feed(feedKey).error != nil) else { return }
                 index = 0
             }
             guard items.indices.contains(index) else { return }
             if automatic {
                 while !Task.isCancelled, armed != nil { try? await Task.sleep(for: .milliseconds(300)) }
-                guard !Task.isCancelled else { return }
+                // VoiceOver or Switch Control turned on while the page loaded keeps the object being read (2026-12-11).
+                guard !Task.isCancelled, OverlayTiming.hidesItself else { return }
             }
             show(items[index])
         }
@@ -717,7 +724,8 @@ struct PnvViewerView: View {
         guard videosOnly, OverlayTiming.hidesItself, armed != nil, !showCollections, !showSignIn else { return }
         releaseTask = Task {
             try? await Task.sleep(for: Self.reelArmIdle)
-            guard !Task.isCancelled, armed != nil, !showCollections, !showSignIn else { return }
+            // Rechecked here: VoiceOver may have come on during the wait (2026-12-11).
+            guard !Task.isCancelled, armed != nil, !showCollections, !showSignIn, OverlayTiming.hidesItself else { return }
             armed = nil
             wake()
         }

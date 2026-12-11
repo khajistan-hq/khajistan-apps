@@ -76,7 +76,7 @@ enum WebVTT {
         let minutes = numbers[numbers.count - 2], seconds = numbers[numbers.count - 1]
         guard fields[fields.count - 2].count == 2, fields[fields.count - 1].count == 2,
               minutes < 60, seconds < 60, fields.count == 2 || fields[0].count >= 2 else { return nil }
-        return Double(hours * 3600 + minutes * 60 + seconds) + Double(millis) / 1000
+        return Double(hours) * 3600 + Double(minutes * 60 + seconds) + Double(millis) / 1000   // Double first: a huge hours field must not trap (CodeRabbit, 2026-12-11)
     }
 
     /// A cue line without its tags (`<i>`, `<c.x>`, `<v Name>`, timestamps), entities decoded.
@@ -552,7 +552,9 @@ enum CaptionRules {
         let base = on ? "Captions \u{00B7} English" : "Captions"
         guard let balance, balance.isFinite else { return base }
         let left = on ? (balance + max(0, reserved)) : balance
-        return base + " \u{00B7} \(Int((left / 60).rounded(.up))) min left"
+        // Int(exactly:) so a huge reserved figure shows the base label instead of trapping (CodeRabbit, 2026-12-11).
+        guard let minutes = Int(exactly: (left / 60).rounded(.up)) else { return base }
+        return base + " \u{00B7} \(minutes) min left"
     }
 
     /// The remaining seconds a reply carries: infinity for an uncapped account (null remaining).

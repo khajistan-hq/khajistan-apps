@@ -34,9 +34,10 @@ final class HouseCaptionCompositor: NSObject, AVVideoCompositing {
     private let cacheLock = NSLock()
     private var plate: (key: String, image: CGImage, rect: CGRect)?
 
-    var sourcePixelBufferAttributes: [String: any Sendable]? { [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA] }
+    var sourcePixelBufferAttributes: [String: any Sendable]? { [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_32BGRA]] }
     var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
-        [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        // 2026-12-11: an array, as AVVideoCompositing defines the key.
+        [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_32BGRA]]
     }
 
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}

@@ -53,12 +53,16 @@ final class LivePreview {
             item.add(output)
             self.player.replaceCurrentItem(with: item)
             self.player.play()
+            // A stream still buffering after 20 s stops holding the stills back, but is watched on:
+            // if it starts later, the hero shows it (2026-12-11). Only focus moving on ends the watch.
             let deadline = ContinuousClock.now + .seconds(20)
-            while ContinuousClock.now < deadline, !Task.isCancelled, gen == self.generation, item.status != .failed {
+            while !Task.isCancelled, gen == self.generation, item.status != .failed {
                 if self.player.timeControlStatus == .playing, item.status == .readyToPlay { break }
+                if ContinuousClock.now >= deadline { stills.heldBack = false }
                 try? await Task.sleep(for: .milliseconds(200))
             }
-            guard !Task.isCancelled, gen == self.generation, self.player.timeControlStatus == .playing else { return }
+            guard !Task.isCancelled, gen == self.generation, item.status == .readyToPlay,
+                  self.player.timeControlStatus == .playing else { return }
             self.live = true
             stills.heldBack = false
             // A moment in, so the frame kept is a picture and not the stream's first black.
@@ -67,6 +71,11 @@ final class LivePreview {
             let time = item.currentTime()
             if time.isNumeric, let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
                 stills.keep(buffer, for: channel.id)
+            }
+            // A stream that fails after it started no longer says Live: the still shows again.
+            while !Task.isCancelled, gen == self.generation {
+                if item.status == .failed { self.live = false; return }
+                try? await Task.sleep(for: .seconds(1))
             }
         }
     }

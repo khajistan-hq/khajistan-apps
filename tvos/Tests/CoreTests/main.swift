@@ -7517,4 +7517,23 @@ func aGuideTurnSettlesItsRowsByTheRead() throws {
     try expectEqual(GuideTurn.litIndex(in: ["a", "c"], lit: "b", playing: "c"), 1)
     try expectEqual(GuideTurn.litIndex(in: ["a", "c"], lit: nil, playing: "z"), 0)
     try expectEqual(GuideTurn.litIndex(in: [], lit: "a", playing: "a"), 0)
+    // Picked from the rows while the read was out: the stepping list takes the read at any
+    // length, so channels the controls withdrew are not stepped to (PR 163, Bugbot).
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .channels(["b"])), ["b"])
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .channels([])), [])
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .channels(["a", "c"])), ["a", "c"])
+    // A list the viewer already stepped into, a failed or a refused read: the list stands.
+    try expectEqual(GuideTurn.steppingList(["x", "y"], held: held, read: .channels(["a"])), nil)
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .failed), nil)
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .refused), nil)
+    // Left and Right from a listed channel wrap around.
+    try expectEqual(GuideTurn.stepIndex(in: held, from: "c", delta: 1), 0)
+    try expectEqual(GuideTurn.stepIndex(in: held, from: "a", delta: -1), 2)
+    try expectEqual(GuideTurn.stepIndex(in: ["a"], from: "a", delta: 1), nil)
+    // The read dropped the channel playing: Right goes to the first, Left to the last, and the
+    // remote does not go dead (PR 163, CodeRabbit).
+    try expectEqual(GuideTurn.stepIndex(in: ["a", "c", "d"], from: "b", delta: 1), 0)
+    try expectEqual(GuideTurn.stepIndex(in: ["a", "c", "d"], from: "b", delta: -1), 2)
+    try expectEqual(GuideTurn.stepIndex(in: ["c"], from: "b", delta: 1), 0)
+    try expectEqual(GuideTurn.stepIndex(in: [], from: "b", delta: 1), nil)
 }

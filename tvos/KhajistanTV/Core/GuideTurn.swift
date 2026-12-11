@@ -34,6 +34,27 @@ enum GuideTurn {
         }
     }
 
+    /// The stepping list after a read that lands once the viewer has picked from the rows: the
+    /// read's ids, whatever their number, when the list still is the one the rows showed
+    /// (`held`); nil leaves the list. Zero or one channel is a real answer: the controls
+    /// withdrew the rest, and Left and Right must not step to them.
+    static func steppingList(_ list: [String], held: [String]?, read: Read) -> [String]? {
+        guard case .channels(let ids) = read, list == held else { return nil }
+        return ids
+    }
+
+    /// The index Left (-1) or Right (+1) tunes in `ids` from the channel playing. A channel the
+    /// list no longer holds (a late read dropped it) steps to the list's first or last, so the
+    /// remote never goes dead; nil only when there is nowhere else to go.
+    static func stepIndex(in ids: [String], from: String, delta: Int) -> Int? {
+        if let position = ids.firstIndex(of: from) {
+            guard ids.count > 1 else { return nil }
+            return (position + delta % ids.count + ids.count) % ids.count
+        }
+        guard !ids.isEmpty else { return nil }
+        return delta > 0 ? 0 : ids.count - 1
+    }
+
     /// The row to light in `ids`: the one lit before (`lit`) while it is still listed, else the
     /// channel playing, else the first.
     static func litIndex(in ids: [String], lit: String?, playing: String) -> Int {

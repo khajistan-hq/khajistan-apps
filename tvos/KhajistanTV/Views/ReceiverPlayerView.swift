@@ -696,7 +696,7 @@ struct ReceiverPlayerView: View {
             guard guideRow != nil else {
                 // Picked from these rows while the read was out: the stepping list it copied takes
                 // the read's answer too.
-                if case .channels = read, surfChoice == nil, list.map(\.id) == held, channels.count > 1 { list = channels }
+                if surfChoice == nil, GuideTurn.steppingList(list.map(\.id), held: held, read: read) != nil { list = channels }
                 return
             }
             switch GuideTurn.outcome(held: held, read: read, retried: retried) {
@@ -962,8 +962,8 @@ struct ReceiverPlayerView: View {
             return
         }
         let from = destination ?? current
-        guard list.count > 1, let position = list.firstIndex(where: { $0.id == from.id }) else { return }
-        let target = list[(position + delta + list.count) % list.count]
+        guard let index = GuideTurn.stepIndex(in: list.map(\.id), from: from.id, delta: delta) else { return }
+        let target = list[index]
         destination = target
         changeTask?.cancel()
         changeTask = Task { await change(to: target) }

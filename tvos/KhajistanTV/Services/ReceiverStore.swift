@@ -329,6 +329,16 @@ final class ReceiverStore {
         return ReceiverRules.eligible(raw, controls: controls)
     }
 
+    /// A download the dial change cancelled throws URLError(.cancelled), which a caller cannot tell
+    /// from a network failure. When the generation moved, it is the store's refusal instead.
+    private static func refusedIfMoved(_ started: Int, _ store: ReceiverStore,
+                                       _ body: () async throws -> [Channel]) async throws -> [Channel] {
+        do { return try await body() } catch {
+            if started != store.generation { throw CancellationError() }
+            throw error
+        }
+    }
+
     func channels(regionId: String, cameras: Bool) async throws -> [Channel] {
         await settleDial()
         guard let index else { throw ReceiverStoreError.indexNotLoaded }
@@ -339,7 +349,7 @@ final class ReceiverStore {
             raw = cached
         } else if let pending = inFlight[key] {
             // The guide's prefetch and a turn can ask for the same region at once: one download.
-            raw = try await pending.value
+            raw = try await Self.refusedIfMoved(started, self) { try await pending.value }
         } else {
             guard let url = cameras ? index.cameraURL(regionId: regionId) : index.shardURL(regionId: regionId) else {
                 return []
@@ -360,7 +370,7 @@ final class ReceiverStore {
             }
             inFlight[key] = load
             defer { if inFlight[key] == load { inFlight[key] = nil } }
-            raw = try await load.value
+            raw = try await Self.refusedIfMoved(started, self) { try await load.value }
             guard started == generation else { throw CancellationError() }
             shards[key] = raw
         }

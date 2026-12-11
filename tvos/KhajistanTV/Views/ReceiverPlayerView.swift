@@ -696,7 +696,7 @@ struct ReceiverPlayerView: View {
             guard guideRow != nil else {
                 // Picked from these rows while the read was out: the stepping list it copied takes
                 // the read's answer too.
-                if case .channels = read, surfChoice == nil, listRegion == id, channels.count > 1 { list = channels }
+                if case .channels = read, surfChoice == nil, list.map(\.id) == held, channels.count > 1 { list = channels }
                 return
             }
             switch GuideTurn.outcome(held: held, read: read, retried: retried) {

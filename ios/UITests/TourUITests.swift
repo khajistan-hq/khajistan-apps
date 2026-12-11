@@ -54,7 +54,7 @@ final class TourUITests: XCTestCase {
         for _ in 0..<6 where !(web.exists && web.isHittable) { app.swipeUp(); sleep(1) }
         if web.exists && web.isHittable { web.tap(); sleep(8); shot("tour-7-rooms-website", app) }
         // One step in: the first thing a child would tap on Home.
-        app.buttons[tabs[0]].tap(); sleep(2)
+        app.buttons["tab-home"].tap(); sleep(2)
         app.swipeDown(); app.swipeDown(); sleep(2)
         let first = app.scrollViews.firstMatch.buttons.firstMatch
         if first.exists && first.isHittable { first.tap(); sleep(6); shot("tour-9-home-first-tap", app) }

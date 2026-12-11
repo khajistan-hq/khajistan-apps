@@ -695,8 +695,10 @@ final class KhajistanUITests: XCTestCase {
         let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home-chat-'")).firstMatch
         scrollHome(app, to: card, "Home's Chat shelf, there once the rooms are loaded")
         let slug = card.identifier.replacingOccurrences(of: "home-chat-", with: "")
+        let cardLabel = card.label
         card.tap()
         waitFor(app.staticTexts["chatRoomName"], 10, "the card opens its own room, not the list")
+        XCTAssertTrue(cardLabel.contains(app.staticTexts["chatRoomName"].label), "the room opened is the card's (\(cardLabel) / \(app.staticTexts["chatRoomName"].label))")
         XCTAssertFalse(app.buttons["chat-room-\(slug)"].exists, "the room list is not what opened")
         shot("chat-from-home-card", app)
 #endif
@@ -912,6 +914,8 @@ final class KhajistanUITests: XCTestCase {
         }
         print("PNVSKIP \(seen)")
         XCTAssertEqual(seen.count, 3, "two skips, then the Reel stays on the third broken video")
+        XCTAssertEqual(onScreen(), seen.last, "the Reel is still on the third broken video")
+        XCTAssertTrue(app.descendants(matching: .any)["pnvViewerState"].exists, "the third broken video shows its playback error")
     }
 
     /// The Reel is videos only: a region with none says so, and another region still plays.
@@ -1318,7 +1322,7 @@ final class KhajistanUITests: XCTestCase {
             sleep(3)
             shot("rr-\(tag)-grid", app)
             five.tap()
-            XCTAssertTrue(waitForPage(app, wide ? 4 : 5, 30).contains("|page"), "the grid opens the page chosen (\(readerState(app)))")
+            XCTAssertTrue(waitForPage(app, wide ? 4 : 5, 30).hasPrefix("\(wide ? 4 : 5)/"), "the grid opens the page chosen (\(readerState(app)))")
             showControls(app)
             let back = app.buttons["rrBackToPage"]
             waitFor(back, 5, "after a jump the controls offer the way back")
@@ -1640,7 +1644,10 @@ final class KhajistanUITests: XCTestCase {
 
     /// Text and buttons whose frame leaves the window sideways, outside every scroll view.
     private func offScreenText(_ app: XCUIApplication) -> [String] {
-        guard let root = try? app.snapshot() else { return [] }
+        guard let root = try? app.snapshot() else {
+            XCTFail("the layout could not be read, so this screen was not checked")
+            return []
+        }
         let width = app.windows.firstMatch.frame.width
         var found: [String] = []
         func walk(_ node: XCUIElementSnapshot, inScroll: Bool) {

@@ -733,6 +733,7 @@ final class TransmissionStore {
             player.state = .tuning
             await play(next, generation: gen)
         } else {
+            if held != nil, incoming.state != .idle { incoming.stop() }
             goOffAir(p, channelId: current.channelId, at: now, generation: gen)
         }
     }

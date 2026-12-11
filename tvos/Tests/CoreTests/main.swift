@@ -5394,6 +5394,12 @@ func readingAnswerReuse() throws {
     try expectEqual(answer(200, ttl: 600).reuseFor, 480)
     try expectEqual(answer(200, ttl: 300).reuseFor, 290)
     try expect(answer(200, ttl: 5).reuseFor == nil, "a URL about to expire is not reused")
+    // An allowed page is rechecked before its URL runs out, however short the grant.
+    try expectEqual(answer(200, ttl: 600).renewAfter, 480)
+    try expectEqual(answer(200, ttl: 300).renewAfter, 290)
+    try expectEqual(answer(200, ttl: 5).renewAfter, 2.5)
+    try expectEqual(answer(200, ttl: 1).renewAfter, 0.5)
+    try expect(answer(200, ttl: 0).renewAfter > 0, "a spent grant is not rechecked in a tight loop")
     try expectEqual(answer(451).reuseFor, 480)
     try expectEqual(answer(401).reuseFor, 60)
     try expectEqual(answer(403).reuseFor, 60)

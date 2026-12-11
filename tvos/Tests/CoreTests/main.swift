@@ -3006,11 +3006,13 @@ func realProgrammingDecodesInEveryMonth() throws {
         let rawProgrammes = try require(raw["programmes"] as? [String: [String: Any]])
         try expectEqual(p.programmes.count, rawProgrammes.count, month)
         try expectEqual(p.programme_order.count, p.programmes.count, month)
-        // Channels are numbered from 1 with no gap, and each id names one channel. Two before
-        // 2026-11-04, seven after; the app reads whichever the month carries.
+        // Each number names one channel and each id one number. A number may be missing: 27 was
+        // folded into Channel 1 on 2026-11-27 and 33 is web only, so the apps' files go 26, 28 and
+        // 32, 34. Channel Up and Down step through the list, not number + 1.
         let numbers = StationClock.channelNumbers(p)
         try expect(!numbers.isEmpty, "\(month): no channels")
-        try expectEqual(numbers.sorted(), Array(1...numbers.count), month)
+        try expectEqual(Set(numbers).count, numbers.count, "\(month): a channel number is used twice")
+        try expect(numbers.allSatisfy { $0 >= 1 }, "\(month): a channel numbered below 1")
         let ids = Set(p._meta.channels.map(\.id))
         try expectEqual(ids.count, numbers.count, "\(month): a channel id is used twice")
         print("      \(month): channels " + p._meta.channels.sorted { $0.number < $1.number }.map(\.id).joined(separator: ", "))
@@ -4603,15 +4605,24 @@ func vttRealFilesParse() throws {
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path), !names.isEmpty else {
         throw Skip(reason: "assets/tv-subtitles is not in this checkout")
     }
-    var total = 0
+    // A timing line the format allows: minutes and seconds 00-59, three-digit fraction. Five site
+    // files carry "00:26:60.000" (the writer rounds 59.9996 s up); a browser drops that cue, and so
+    // does the parser. They are listed, not counted (2026-12-11).
+    let valid = "([0-9]{2,}:)?[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}"
+    let timing = try NSRegularExpression(pattern: "^\(valid) --> \(valid)( |$)")
+    var total = 0, refused: [String] = []
     for name in names.sorted() where name.hasSuffix(".vtt") {
         let text = try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
         let cues = try require(WebVTT.parse(text), name)
-        let arrows = text.components(separatedBy: "\n").filter { $0.contains(" --> ") }.count
-        try expectEqual(cues.count, arrows, name)
+        let lines = text.components(separatedBy: "\n").filter { $0.contains(" --> ") }
+        let good = lines.filter { timing.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }
+        refused += lines.filter { !good.contains($0) }.map { "\(name): \($0)" }
+        try expectEqual(cues.count, good.count, name)
         try expect(cues.allSatisfy { $0.end > $0.start && !$0.text.isEmpty }, name)
         total += cues.count
     }
+    if !refused.isEmpty { print("      \(refused.count) timing line(s) the format refuses:\n        " + refused.joined(separator: "\n        ")) }
+    try expect(refused.count < 20, "\(refused.count) refused timing lines")
     try expect(total > 1000, "\(total) cues")
 }
 
@@ -5787,22 +5798,37 @@ func bazaarRules() throws {
     try expectEqual(ShopStorefront.checkout(from: ok), .success(URL(string: "https://khajistan.com/cart/c/1?skip_shop_pay=true")!))
 }
 
-/// Every database decodes from its real file, and the counts are the ones the website states for
-/// it (databases.html, cinema/ and television/ hubs, logos.html's review rule).
+/// Every database decodes from its real file and keeps every record the file holds, counted by a
+/// different route than the reader's: the raw JSON array, or the censor page's <article> blocks.
+/// Fixed counts went stale as the site grew (censor 52 to 253 after the one-database merge,
+/// 2026-11-28; dramas 1,599 to 1,625; Sex Fury 65 to 381), so the file is the answer.
 func databasesDecodeTheRealFiles() throws {
     func records(_ db: ArchiveDatabase) throws -> [DBRecord] {
         try db.records(try db.paths.map { try realFile($0) })
     }
-    let expected: [ArchiveDatabase: Int] = [
-        .pakistanMusic: 19_363, .nationalBroadcasts: 257, .arabicMusic: 5_796, .persianMusic: 34_072,
-        .censorCertificates: 52, .iranianCinema: 1_437, .pakistaniCinema: 6_179, .turkishCinema: 65,
-        .screenMarks: 1_726, .pakistaniDramas: 1_599,
+    // nil: the file is a top-level array; else the key of the array.
+    let keys: [ArchiveDatabase: String?] = [
+        .pakistanMusic: nil, .nationalBroadcasts: "services", .arabicMusic: "records", .persianMusic: "records",
+        .iranianCinema: nil, .pakistaniCinema: nil, .turkishCinema: "records", .screenMarks: "records",
+        .pakistaniDramas: nil, .censorCertificates: nil,
     ]
+    func held(_ db: ArchiveDatabase) throws -> Int {
+        let data = try realFile(db.paths[0])
+        if db == .censorCertificates {
+            let html = String(decoding: data, as: UTF8.self)
+            return try NSRegularExpression(pattern: "<article[\\s>]").numberOfMatches(in: html, range: NSRange(html.startIndex..., in: html))
+        }
+        let root = try JSONSerialization.jsonObject(with: data)
+        let list = (keys[db] ?? nil).map { (root as? [String: Any])?[$0] } ?? root
+        return try require(list as? [Any], "\(db.title): no record array").count
+    }
     // Every count is checked before any failure, so one run names all that drifted.
     var drifted: [String] = []
-    for (db, count) in expected.sorted(by: { $0.key.title < $1.key.title }) {
-        let all = try records(db)
-        if all.count != count { drifted.append("\(db.title): got \(all.count), expected \(count)") }
+    for db in keys.keys.sorted(by: { $0.title < $1.title }) {
+        let all = try records(db), count = try held(db)
+        if all.count != count { drifted.append("\(db.title): read \(all.count) of \(count)") }
+        // A floor written here, not read from the file: a truncated file is not a database.
+        if all.count < 50 { drifted.append("\(db.title): only \(all.count)") }
         try expectEqual(Set(all.map(\.id)).count, all.count, "\(db.title) ids are unique")
     }
     try expect(drifted.isEmpty, "record counts: " + drifted.joined(separator: "; "))
@@ -7269,7 +7295,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Bazaar: every shelf matches the site's own code (full catalogue)", bazaarShelvesMatchTheSite),
     ("Bazaar: shelves, retired lines, price gate, images, checkout", bazaarRules),
     ("Saves: films and Pics/Vids, as the table allows", savesFilmAndPnvRefs),
-    ("Databases: every file decodes, at the site's own counts", databasesDecodeTheRealFiles),
+    ("Databases: every file decodes, every record kept", databasesDecodeTheRealFiles),
     ("Databases: search and facets", databaseQuery),
     ("Madrassa: entries, writings, dictionary from the real sources", madrassaReadsTheRealSources),
     ("Madrassa: article bodies to blocks", articleHTMLRules),

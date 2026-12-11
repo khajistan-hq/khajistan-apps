@@ -479,8 +479,11 @@ enum StationClock {
         // asked. Asked half a second late, a 5 s ident "ended" past the 1 s ident closing its strip,
         // and Up next named the next strip while the roster still played the 1 s ident (state-tv
         // 09:59, 16 November 2026). The file itself still starts from its head.
+        // Only once the strip has begun (before it, positionInSlot wraps to yesterday) and only for
+        // the occurrence just starting, not one a lap away (CodeRabbit, Bugbot, 2026-12-11).
         let position = positionInSlot(p, slot: slot, second: Int(at))
-        let scheduled = position.index == nextIndex ? at - position.into : at
+        let rebase = at >= slot.startSecond && position.index == nextIndex && position.into <= handoverLead
+        let scheduled = rebase ? at - position.into : at
         return withNextProgramme(OnAir(
             channelId: current.channelId,
             date: current.date,

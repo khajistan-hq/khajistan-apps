@@ -100,6 +100,15 @@ final class TransmissionStore {
     /// once-a-minute tuneToNow does. Without it a file that runs past its slot kept the old
     /// show on screen, and the old "now" in the overlay, until the file ended.
     @ObservationIgnored private var slotWatch: Task<Void, Never>?
+    /// The next programme of the slot, cued on the player behind (ProgrammeCue), and the tuning
+    /// it was cued under; the watch that cues it once the file on screen is near its end.
+    @ObservationIgnored private var cue: (air: OnAir, generation: Int)?
+    @ObservationIgnored private var cueWatch: Task<Void, Never>?
+    /// False while the picture-in-picture window carries the player on screen: a handover then
+    /// stays on that player, as before, and nothing is cued.
+    @ObservationIgnored var cuesNext = true {
+        didSet { if !cuesNext { dropCue() } }
+    }
     /// A refused signing asked again (Refusal, 2026-11-09): how many times in a row on this
     /// channel, the timer, and when the month was last read again because of one.
     @ObservationIgnored private var refusals = 0
@@ -493,6 +502,7 @@ final class TransmissionStore {
         let gen = generation
         guard let url = await carrier(for: route, generation: gen), gen == generation else { return nil }
         let next = incoming
+        cue = nil
         next.stop()
         next.holdsSound = true
         next.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
@@ -518,6 +528,7 @@ final class TransmissionStore {
         player.releaseSound()
         phase = .onAir(pending.air)
         watchSlotEnd(pending.air, generation: gen)
+        watchForCue(pending.air, generation: gen)
         warmNeighbours()
     }
 
@@ -610,6 +621,7 @@ final class TransmissionStore {
                       listen: Self.dancerMayListen(air, channel: channelNumber))
         phase = .onAir(air)
         watchSlotEnd(air, generation: gen)
+        watchForCue(air, generation: gen)
         warmNeighbours()
     }
 
@@ -632,15 +644,54 @@ final class TransmissionStore {
               let air = StationClock.onAir(p, channel: target, at: Self.now()),
               let playURL = air.programme?.play_url, let route = Transmission.route(for: playURL) else { return }
         if case .direct = route { return }
+        _ = await signQuietly(route)
+    }
+
+    /// The address for a route, signed or held, or nil. Quiet: a failure here changes nothing on
+    /// screen, and the tuning that needs the address later asks the ordinary way.
+    private func signQuietly(_ route: PlayRoute) async -> URL? {
+        if case .direct(let url) = route { return url }
+        let access = accessRevision
         guard let token = try? await auth.validAccessToken(), access == accessRevision,
-              let viewer = auth.session?.userId else { return }
+              let viewer = auth.session?.userId else { return nil }
         let key = "\(route)|\(viewer)"
-        if let held = signed[key], held.until > Date() { return }
+        if let held = signed[key], held.until > Date() { return held.url }
         guard let request = Transmission.request(for: route, accessToken: token),
               let reply = try? await send(request, refusingRedirects: true), reply.status == 200,
               let url = try? Transmission.carrier(from: reply.data, route: route),
-              access == accessRevision, auth.session?.userId == viewer else { return }
+              access == accessRevision, auth.session?.userId == viewer else { return nil }
         signed[key] = (url, Date().addingTimeInterval(Self.signedLife))
+        return url
+    }
+
+    /// Once the file on screen has `ProgrammeCue.lead` seconds left, cues the slot's next
+    /// programme on the player behind. A tune, a handover or a stop ends the watch.
+    private func watchForCue(_ air: OnAir, generation gen: Int) {
+        cueWatch?.cancel()
+        guard cuesNext, ProgrammeCue.cues(air), let p = programming else { return }
+        cueWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled, gen == self.generation else { return }
+                guard self.player.state == .playing, let item = self.player.player.currentItem,
+                      ProgrammeCue.due(duration: item.duration.seconds, at: item.currentTime().seconds) else { continue }
+                await self.cueNext(after: air, in: p, generation: gen)
+                return
+            }
+        }
+    }
+
+    private func cueNext(after air: OnAir, in p: Programming, generation gen: Int) async {
+        guard let next = StationClock.following(air, in: p, at: Self.now()), next.slot == air.slot,
+              let playURL = next.programme?.play_url, let route = Transmission.route(for: playURL),
+              let url = await signQuietly(route), gen == generation, cuesNext else { return }
+        let behind = incoming
+        // A stop on an idle player would clear the Now Playing card of the programme on screen.
+        if behind.state != .idle { behind.stop() }
+        behind.holdsSound = true
+        behind.attach(url: url, seekTo: next.seekTo, title: nowPlayingTitle(next), subtitle: next.show?.name,
+                      listen: Self.dancerMayListen(next, channel: channelNumber), cue: true)
+        cue = (next, gen)
     }
 
     /// The file ended: the next programme of the same channel starts at its own beginning,
@@ -662,13 +713,48 @@ final class TransmissionStore {
             await tune(channel: channelNumber)
             return
         }
+        let held = cue
+        cue = nil
+        let before = generation
         let gen = beginTune()
         if let next = StationClock.following(current, in: p, at: now) {
+            if let held, cuesNext, ProgrammeCue.takes(cued: held.air, cuedGeneration: held.generation, next: next,
+                                                      generation: before, ready: incoming.cued && incoming.cueReady) {
+                cut(to: next, generation: gen)
+                return
+            }
+            if held != nil, incoming.state != .idle { incoming.stop() }
             player.state = .tuning
             await play(next, generation: gen)
         } else {
             goOffAir(p, channelId: current.channelId, at: now, generation: gen)
         }
+    }
+
+    /// Ends a cue and the watch for one. The player behind stops only if it holds the cue: a
+    /// channel change may be tuning there.
+    private func dropCue() {
+        cueWatch?.cancel()
+        cueWatch = nil
+        if cue != nil, incoming.cued { incoming.stop() }
+        cue = nil
+    }
+
+    /// The cut to the programme cued behind: it comes on screen and plays, the old one stops.
+    private func cut(to next: OnAir, generation gen: Int) {
+        let old = player
+        aIsFront.toggle()
+        old.onEnded = nil
+        old.stop()
+        player.onEnded = { [weak self] in
+            Task { @MainActor in
+                await self?.handover()
+            }
+        }
+        player.go()
+        phase = .onAir(next)
+        watchSlotEnd(next, generation: gen)
+        watchForCue(next, generation: gen)
     }
 
     /// Sleeps until the slot `air` belongs to has ended, then hands over. A handover, a tune or
@@ -730,6 +816,8 @@ final class TransmissionStore {
         offAirWatch = nil
         slotWatch?.cancel()
         slotWatch = nil
+        cueWatch?.cancel()
+        cueWatch = nil
         refusalWatch?.cancel()
         refusalWatch = nil
         return generation

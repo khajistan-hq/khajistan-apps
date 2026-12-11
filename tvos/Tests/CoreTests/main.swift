@@ -1735,6 +1735,35 @@ func realUpcomingAgreesWithOnAir() throws {
 /// not compared: following() starts the file from its head at the whole second it is asked, so
 /// its "ends at" can be up to a second later than the schedule's, and on 615 of these handovers
 /// that second crosses a minute.
+/// The next programme is cued only inside the slot, only once the file has 30 s left, and the cut
+/// takes it only when it is the programme following() hands over, from the same tuning, loaded.
+func programmeCueTakesOnlyTheProgrammeHandedOver() throws {
+    let p = try decode(Programming.self, #"{"_meta":{"channels":[{"id":"c","number":1,"name":"C"}]},"shows":{"s":{"slug":"s","name":"S"}},"programme_order":["A","B","C"],"programmes":{"A":{"id":"A","title":"a","seconds":600},"B":{"id":"B","title":"b","seconds":300,"clean_start":4},"C":{"id":"C","title":"c","seconds":300}},"days":[{"date":"2026-11-01","channels":{"c":[{"start":"03:05","start_minute":185,"minutes":20,"start_second":11100,"seconds":1196,"show":"s","programmes":[0,1,2]}]}}]}"#)
+    let a = try require(StationClock.onAir(p, channel: 1, at: pkt(2026, 11, 1, 3, 6, 0)))
+    try expectEqual(a.programmeId, "A")
+    try expect(ProgrammeCue.cues(a), "the roster's first is followed inside the slot")
+    let b = try require(StationClock.following(a, in: p, at: pkt(2026, 11, 1, 3, 14, 59)))
+    try expectEqual(b.programmeId, "B")
+    try expectEqual(b.seekTo, 4)
+    try expect(ProgrammeCue.takes(cued: b, cuedGeneration: 5, next: b, generation: 5, ready: true))
+    // Negatives: not loaded, cued under another tuning, another programme, another start.
+    try expect(!ProgrammeCue.takes(cued: b, cuedGeneration: 5, next: b, generation: 5, ready: false))
+    try expect(!ProgrammeCue.takes(cued: b, cuedGeneration: 4, next: b, generation: 5, ready: true))
+    let c = try require(StationClock.following(b, in: p, at: pkt(2026, 11, 1, 3, 19, 55)))
+    try expectEqual(c.programmeId, "C")
+    try expect(!ProgrammeCue.takes(cued: c, cuedGeneration: 5, next: b, generation: 5, ready: true))
+    var moved = b
+    moved.seekTo = 0
+    try expect(!ProgrammeCue.takes(cued: moved, cuedGeneration: 5, next: b, generation: 5, ready: true))
+    // The roster's last: what follows is decided by the clock at the cut, so nothing is cued.
+    try expect(!ProgrammeCue.cues(c))
+    // Due at 30 s left and not before; never on a file with no length or already over.
+    try expect(!ProgrammeCue.due(duration: 100, at: 69.9))
+    try expect(ProgrammeCue.due(duration: 100, at: 70))
+    try expect(!ProgrammeCue.due(duration: 100, at: 100))
+    try expect(!ProgrammeCue.due(duration: .nan, at: 10))
+}
+
 func realFollowingAgreesWithOnAirAtEveryHandover() throws {
     let p = try realProgramming("2026-11")
     var checked = 0, lastOfRoster = 0, short = 0, mismatches: [String] = []
@@ -6992,6 +7021,7 @@ let tests: [(String, () throws -> Void)] = [
     ("A short strip tuned early hands onward, not back", shortStripTunedEarlyHandsOnward),
     ("The month turns within the lead, and only then", monthTurnsOnlyWithinTheLead),
     ("A handover a hair before its whole second is on at that second", handoverAHairBeforeItsSecondIsOnAtThatSecond),
+    ("The cut takes only the cued programme handed over", programmeCueTakesOnlyTheProgrammeHandedOver),
     ("following() walks the roster, then the clock", followingWalksTheRosterAndHandsBackToTheClock),
     ("upcoming() lists the next strips in order", upcomingListsTheNextStripsInOrder),
     ("A programme decodes year and part", programmeDecodesYearAndPart),

@@ -57,7 +57,9 @@ final class AuthStore {
         let urlSession = urlSession
         let owed = await Task { await AuthAPI.factorOwed(by: fresh, using: urlSession) }.value
         // Signed out, or into another account, while it was asked: the answer is not this session's.
-        guard session?.userId == fresh.userId else { return }
+        // And not past the code: a verification that finished meanwhile left an aal2 session, which
+        // owes nothing (2026-12-11).
+        guard session?.userId == fresh.userId, session?.assurance != "aal2" else { return }
         pendingFactorId = owed
     }
 
@@ -182,10 +184,13 @@ final class AuthStore {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         // A server fault, a rate limit or a timeout is not a refusal: the session stays.
         if code >= 500 || code == 429 || code == 408 { throw AuthStoreError.unavailable }
-        guard code < 400, let fresh = try? AuthAPI.session(from: data, now: Date()) else {
+        guard code < 400 else {
             clearSession()
             throw AuthError.server("Sign in again.")
         }
+        // A 200 that is not a session (a captive portal's page, a proxy's) is not a refusal: the
+        // session stays for the next try (2026-12-11).
+        guard let fresh = try? AuthAPI.session(from: data, now: Date()) else { throw AuthStoreError.unavailable }
         guard fresh.userId == current.userId else { throw AuthStoreError.unavailable }
         session = fresh
         persist(fresh)

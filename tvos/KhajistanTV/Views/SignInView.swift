@@ -21,6 +21,9 @@ struct SignInView: View {
     /// Shown once the password or the phone went through for an account with an authenticator, or
     /// on opening when a signed-in account still owes its code (Account's "Finish two-step sign-in").
     @State private var askCode = false
+    /// The password request in flight (2026-12-11): Menu cancels it, so a reply that arrives after
+    /// the viewer has left cannot sign them in.
+    @State private var passwordTask: Task<Void, Never>?
 
     private var codeOwed: Bool { model.auth.isSignedIn && model.auth.pendingFactorId != nil }
 
@@ -48,7 +51,7 @@ struct SignInView: View {
         }
         .onAppear { if codeOwed { askCode = true } }
         // During the code step the viewer is signed in already: leaving is "Not now".
-        .onExitCommand { if askCode { if !busy { Task { await finish() } } } else { dismiss() } }
+        .onExitCommand { if askCode { if !busy { Task { await finish() } } } else { passwordTask?.cancel(); dismiss() } }
     }
 
     private var passwordForm: some View {
@@ -76,7 +79,7 @@ struct SignInView: View {
                     if email.isEmpty || password.isEmpty {
                         errorLine = email.isEmpty ? "Type the email first." : "Type the password first."
                     } else {
-                        Task { await submit() }
+                        passwordTask = Task { await submit() }
                     }
                 }
                 .buttonStyle(HouseButtonStyle())
@@ -91,6 +94,8 @@ struct SignInView: View {
                     Button(kicker: "Sign in with your phone instead") { withPassword = false }
                         .buttonStyle(HouseButtonStyle())
                         .padding(.leading, -26)
+                        // Not while the password is out: its answer would land on the other panel.
+                        .disabled(busy)
                         .accessibilityIdentifier("tvSignInUsePhone")
                 }
             }
@@ -107,8 +112,10 @@ struct SignInView: View {
                 email: email.trimmingCharacters(in: .whitespacesAndNewlines),
                 password: password
             )
+            if Task.isCancelled { busy = false; return }
             if codeOwed { askCode = true } else { await finish() }
         } catch {
+            if Task.isCancelled { busy = false; return }
             errorLine = message(for: error)
         }
         busy = false

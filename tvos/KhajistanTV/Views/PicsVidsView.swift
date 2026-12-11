@@ -251,6 +251,9 @@ private struct PnvSavedShelf: View {
     private func hydrate() async {
         let wanted = Array(keys.prefix(100))
         guard !wanted.isEmpty else { rows = []; return }
+        // What was taken off the shelf goes at once, before the ask that may fail (2026-12-11).
+        let still = Set(wanted)
+        if rows.contains(where: { !still.contains($0.media_key) }) { rows = rows.filter { still.contains($0.media_key) } }
         guard let (data, response) = try? await URLSession.shared.data(for: PnvAPI.rowsRequest(mediaKeys: wanted)),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let page = try? JSONDecoder().decode([PnvRow].self, from: data), !Task.isCancelled else { return }

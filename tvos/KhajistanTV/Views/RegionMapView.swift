@@ -106,7 +106,12 @@ private struct RegionMapLayout {
     @MainActor private static var cache: [String: RegionMapLayout] = [:]
 
     static func key(_ map: ComposedMap, size: CGSize) -> String {
-        "\(map.regions.map(\.id).joined(separator: ","))|\(Int(size.width))x\(Int(size.height))"
+        // 2026-12-11: what a region says (live count, opens channels, fill, shape size) is part of
+        // the key; ids alone kept a stale plate and shapes after a refresh changed only those.
+        let regions = map.regions.map {
+            "\($0.id):\($0.live ?? -1):\($0.opensChannels):\($0.isExtension):\($0.isPeople):\($0.fill):\($0.polygons.reduce(0) { $0 + $1.count })"
+        }.joined(separator: ",")
+        return "\(regions)|\(map.viewBox)|\(Int(size.width))x\(Int(size.height))"
     }
 
     @MainActor static func cached(_ map: ComposedMap, size: CGSize, key: String) -> RegionMapLayout {

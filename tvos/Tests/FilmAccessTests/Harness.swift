@@ -29,6 +29,7 @@ final class RefuseRedirects: NSObject {}
         let film = try! JSONDecoder().decode(Film.self, from: Data(#"{"handle":"fixture-film"}"#.utf8))
         let request = Task { await store.requestFullFilm(film) }
         for _ in 0..<500 where Network.pending.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        guard !Network.pending.isEmpty else { print("FAIL the film request reaches the suspended HTTP boundary"); exit(1) }
         if changeAccount { store.auth.accessGeneration += 1 }
         Network.grant()
         return await request.value

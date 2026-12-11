@@ -219,11 +219,13 @@ enum ArticleHTML {
     /// A fragment's text with its links kept as links; every other tag is dropped.
     static func inline(_ html: String) -> AttributedString {
         var result = AttributedString()
-        var rest = Substring(html.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive]))
+        // Source line breaks are whitespace; only <br> breaks a line (CodeRabbit, 2026-12-11).
+        let flat = html.replacingOccurrences(of: "[ \\t\\r\\n\\f]+", with: " ", options: .regularExpression)
+        var rest = Substring(flat.replacingOccurrences(of: " ?<br\\s*/?> ?", with: "\n", options: [.regularExpression, .caseInsensitive]))
         while let open = rest.range(of: "<a ", options: .caseInsensitive) {
             result += AttributedString(plain(String(rest[..<open.lowerBound])))
             let afterOpen = rest[open.upperBound...]
-            guard let close = afterOpen.firstIndex(of: ">"), let end = afterOpen.range(of: "</a>", options: .caseInsensitive) else {
+            guard let close = afterOpen.firstIndex(of: ">"), let end = afterOpen.range(of: "</a>", options: .caseInsensitive), close < end.lowerBound else {
                 // An opening tag with no closing one in this run: the tag goes, its text stays.
                 rest = afterOpen.firstIndex(of: ">").map { afterOpen[afterOpen.index(after: $0)...] } ?? afterOpen
                 continue
@@ -246,9 +248,10 @@ enum ArticleHTML {
     }
 
     static func attribute(_ name: String, in tag: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: "\\b\(name)\\s*=\\s*[\"']([^\"']*)[\"']", options: .caseInsensitive),
+        // The name stands alone (not data-src, xlink:href); the value is quoted either way, or bare.
+        guard let regex = try? NSRegularExpression(pattern: "(?<![\\w:-])\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))", options: .caseInsensitive),
               let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
-              let range = Range(match.range(at: 1), in: tag) else { return nil }
+              let range = (1...3).lazy.compactMap({ Range(match.range(at: $0), in: tag) }).first else { return nil }
         return decodeEntities(String(tag[range]))
     }
 
@@ -256,17 +259,24 @@ enum ArticleHTML {
         var out = text
         let named = ["&nbsp;": "\u{00A0}", "&quot;": "\"", "&#39;": "'", "&apos;": "'", "&lt;": "<", "&gt;": ">",
                      "&mdash;": "\u{2014}", "&ndash;": "\u{2013}", "&hellip;": "\u{2026}", "&rsquo;": "\u{2019}", "&lsquo;": "\u{2018}",
-                     "&rdquo;": "\u{201D}", "&ldquo;": "\u{201C}"]
+                     "&rdquo;": "\u{201D}", "&ldquo;": "\u{201C}",
+                     "&copy;": "\u{00A9}", "&reg;": "\u{00AE}", "&trade;": "\u{2122}", "&bull;": "\u{2022}", "&middot;": "\u{00B7}",
+                     "&rarr;": "\u{2192}", "&larr;": "\u{2190}", "&laquo;": "\u{00AB}", "&raquo;": "\u{00BB}", "&times;": "\u{00D7}",
+                     "&deg;": "\u{00B0}", "&sect;": "\u{00A7}", "&para;": "\u{00B6}", "&eacute;": "\u{00E9}", "&egrave;": "\u{00E8}",
+                     "&agrave;": "\u{00E0}", "&aacute;": "\u{00E1}", "&iacute;": "\u{00ED}", "&oacute;": "\u{00F3}", "&uacute;": "\u{00FA}",
+                     "&ntilde;": "\u{00F1}", "&ccedil;": "\u{00E7}", "&ouml;": "\u{00F6}", "&uuml;": "\u{00FC}", "&auml;": "\u{00E4}"]
         for (entity, char) in named { out = out.replacingOccurrences(of: entity, with: char) }
-        if let regex = try? NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);") {
+        if let regex = try? NSRegularExpression(pattern: "&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));") {
             let ns = out as NSString
             var built = ""
             var cursor = 0
             for match in regex.matches(in: out, range: NSRange(location: 0, length: ns.length)) {
                 built += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
-                let hex = ns.substring(with: match.range(at: 1)) == "x"
-                let digits = ns.substring(with: match.range(at: 2))
+                let hex = match.range(at: 1).location != NSNotFound
+                let digits = ns.substring(with: match.range(at: hex ? 1 : 2))
+                // A reference that is no character stays as written, not dropped.
                 if let value = UInt32(digits, radix: hex ? 16 : 10), let scalar = Unicode.Scalar(value) { built.append(Character(scalar)) }
+                else { built += ns.substring(with: match.range) }
                 cursor = match.range.location + match.range.length
             }
             built += ns.substring(from: cursor)

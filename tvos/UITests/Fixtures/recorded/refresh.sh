@@ -11,8 +11,8 @@ for f in receiver-index.json denylist.json off-air-suspects.json health.json; do
   curl -fsS -A Khajistan-iOS/1.0 -o "$raw/$f" "$site/data/open-frequencies/$f"
 done
 mkdir -p "$raw/regions" data/open-frequencies/regions rest/v1
-python3 -c "import json,sys; print('\n'.join(json.load(open(sys.argv[1]))['regionFiles'].values()))" "$raw/receiver-index.json" |
-  while read -r path; do curl -fsS -A Khajistan-iOS/1.0 -o "$raw/regions/$(basename "$path")" "$site$path"; done
+python3 -c "import json,sys; print('\n'.join(json.load(open(sys.argv[1]))['regionFiles'].values()))" "$raw/receiver-index.json" > "$raw/region-paths.txt"
+while read -r path; do curl -fsS -A Khajistan-iOS/1.0 -o "$raw/regions/$(basename "$path")" "$site$path"; done < "$raw/region-paths.txt"
 curl -fsS -o data/region-shapes.json "$site/data/region-shapes.json"
 python3 - "$raw" <<'PY'
 import glob, json, os, re, sys

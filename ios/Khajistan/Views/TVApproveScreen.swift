@@ -105,6 +105,7 @@ struct TVApproveScreen: View {
     // MARK: Asking
 
     private func peek() async {
+        guard !busy else { return }
         note = nil
         guard let code = TVSignIn.normalise(typed) else {
             note = "A code is eight letters and numbers, as the TV shows it."

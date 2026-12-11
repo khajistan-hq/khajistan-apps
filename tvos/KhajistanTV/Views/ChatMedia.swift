@@ -44,10 +44,14 @@ struct ChatMediaView: View {
     }
 
     private var spoken: String {
+        // The label stands in for the whole line, so it says a failed or pending load too (2026-12-11).
+        if failed { return "The picture did not load." }
+        let kind: String
         switch media {
-        case .gif: return "A GIF"
-        case .archive: return loaded?.isVideo == true ? "A video from Pics/Vids" : "A picture from Pics/Vids"
+        case .gif: kind = "A GIF"
+        case .archive: kind = loaded?.isVideo == true ? "A video from Pics/Vids" : "A picture from Pics/Vids"
         }
+        return loaded == nil ? "\(kind), loading" : kind
     }
 
     private func load() async {
@@ -114,6 +118,8 @@ actor ChatMediaCache {
     /// The site's GIFs are 240 px and 20 frames; these bound a file that is not.
     private static let maxBytes = 8_000_000
     private static let maxFrames = 200
+    /// Decoded bytes one GIF may hold; past it the GIF is shown as its first frame (2026-12-11).
+    private static let maxDecodedBytes = 32_000_000
 
     private var rows: [String: PnvRow] = [:]
     /// Bounded by decoded bytes and dropped under memory pressure, as PnvImages is: a site GIF is
@@ -173,8 +179,11 @@ actor ChatMediaCache {
         ]
         var frames: [UIImage] = []
         var duration = 0.0
+        var decoded = 0
         for index in 0..<count {
             guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else { continue }
+            decoded += image.bytesPerRow * image.height
+            if decoded > maxDecodedBytes, let first = frames.first { return Gif(frames: [first], duration: 0) }
             frames.append(UIImage(cgImage: image))
             let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
             let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]

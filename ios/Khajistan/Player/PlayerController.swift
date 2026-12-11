@@ -289,7 +289,13 @@ final class PlayerController {
             case .idle, .failed: break
             }
         case .paused:
-            break
+            // The system paused it (a call, Siri, headphones unplugged): follow the player, so the
+            // toggle resumes on the first tap. pause() sets .paused itself before this runs.
+            if state == .playing, wantsPlayback {
+                wantsPlayback = false
+                state = .paused
+                updateNowPlayingRate(0)
+            }
         @unknown default:
             break
         }

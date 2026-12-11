@@ -73,6 +73,8 @@ struct ReceiverPlayerView: View {
     @State private var guideRegion: String?
     @State private var guideList: [Channel] = []
     @State private var guideLoading = false
+    /// The region's channels could not be fetched: the guide says so and Select asks again.
+    @State private var guideFailed = false
     @State private var guideLoad: Task<Void, Never>?
     /// Set as the screen closes: the remote's recognisers stay on the window until the cover's
     /// animation ends, and a click then must not tune a player already stopped.
@@ -125,7 +127,7 @@ struct ReceiverPlayerView: View {
             if let guideRow {
                 ReceiverGuide(list: guideList, current: current, lit: guideRow,
                               medium: (destination ?? current).mediaType, title: guideTitle,
-                              turns: guideRegions.count > 1, loading: guideLoading)
+                              turns: guideRegions.count > 1, loading: guideLoading, failed: guideFailed)
                     .transition(.opacity)
                     // Held above the ground and under everything else: a view leaving a ZStack loses
                     // its place without an explicit zIndex, so the closing guide dropped under the
@@ -367,7 +369,7 @@ struct ReceiverPlayerView: View {
     private func selectOnSurface() {
         guard !leaving else { return }
         if let guideRow {
-            if guideList.indices.contains(guideRow) { pick(guideList[guideRow]) }
+            if guideList.indices.contains(guideRow) { pick(guideList[guideRow]) } else if guideFailed { turnGuide(by: 0) }
             return
         }
         if armed != nil {
@@ -573,7 +575,9 @@ struct ReceiverPlayerView: View {
         pip.controller = player
         pip.onStart = { [pip] in
             // A channel step between Select and the window opening stopped this player.
-            guard player.state == .playing || player.state == .tuning else { pip.stop(); return }
+            // Nor one while a newer channel is being tuned behind the pigeon (`destination` is set until the cut):
+            // that change would be cancelled by the window closing the screen (2026-12-11).
+            guard destination == nil, player.state == .playing || player.state == .tuning else { pip.stop(); return }
             model.radioAway = away
             stopEverything()
             if let close { close() } else { dismiss() }
@@ -615,6 +619,7 @@ struct ReceiverPlayerView: View {
         hideTask?.cancel()
         guideLoad?.cancel()
         guideLoading = false
+        guideFailed = false
         // The medium playing only, as on every page the guide turns to.
         let medium = (destination ?? current).mediaType
         guideList = list.filter { $0.mediaType == medium }
@@ -662,6 +667,7 @@ struct ReceiverPlayerView: View {
         let target = regions[((from + delta) % regions.count + regions.count) % regions.count]
         let medium = (destination ?? current).mediaType
         guideRegion = target.id
+        guideFailed = false
         // A region already read turns in the same frame: no Loading between two full lists.
         let held = model.receiver.heldChannels(regionId: target.id, cameras: medium == "camera")?.filter { $0.mediaType == medium }
         if let held {
@@ -699,6 +705,9 @@ struct ReceiverPlayerView: View {
                 if surfChoice == nil, GuideTurn.steppingList(list.map(\.id), held: held, read: read) != nil { list = channels }
                 return
             }
+            // A failed read with no list on screen is not an empty region (2026-12-11): the guide
+            // says the channels did not load, and Select asks again.
+            if case .failed = read, held == nil { guideFailed = true } else { guideFailed = false }
             switch GuideTurn.outcome(held: held, read: read, retried: retried) {
             case .leave: break
             case .show: showGuideList(channels, lit: guideRow.flatMap { guideList.indices.contains($0) ? guideList[$0].id : nil })
@@ -758,7 +767,9 @@ struct ReceiverPlayerView: View {
         withAnimation(CardMotion.panel(reduceMotion: reduceMotion)) { guideRow = nil }
         armed = nil
         // Up and down then step through the region chosen from. Surf keeps its own walk.
-        if surfChoice == nil, guideList.count > 1 {
+        // A list of one still becomes the shelf, so the guide reopens on this region and Up and Down
+        // (which step only where there is another channel) stay quiet (2026-12-11).
+        if surfChoice == nil, !guideList.isEmpty {
             list = guideList
             if guideRegion != nil { listRegion = guideRegion; listTitle = nil }
         }
@@ -995,6 +1006,8 @@ struct ReceiverPlayerView: View {
     /// A channel known to take 8 s or more gets a long flight; one that outlasts its flight gets
     /// another. A press during a change retunes behind the bird already flying.
     private func change(to target: Channel) async {
+        // Cancelled before it began (Pause, leaving, a newer press): no fade and no tune (2026-12-11).
+        guard !Task.isCancelled else { return }
         let outgoing = controller, next = incoming, pigeon = model.pigeon
         // The tune starts first and the bird is armed while it runs: arming took up to 2 s on the
         // Apple TV HD, and the signal used to wait for it (roast, 2026-10-07).

@@ -271,6 +271,7 @@ struct PnvSavedScreen: View {
     @State private var rows: [PnvRow] = []
     @State private var phase: Phase = .loading
     @State private var viewing: PnvRow?
+    @State private var attempt = 0
 
     private enum Phase: Equatable { case loading, ready, failed }
 
@@ -294,7 +295,7 @@ struct PnvSavedScreen: View {
                     switch phase {
                     case .loading: TuningLoader("Loading\u{2026}").frame(maxWidth: .infinity)
                     case .failed:
-                        ReadingProblem(message: "The archive did not answer.") { Task { await hydrate() } }
+                        ReadingProblem(message: "The archive did not answer.") { attempt += 1 }
                     case .ready:
                         if rows.isEmpty {
                             Text(keys.isEmpty ? "Nothing saved yet. Save an object from its viewer." : "None of these objects is on the shelf now.")
@@ -326,7 +327,7 @@ struct PnvSavedScreen: View {
             .padding(.horizontal, KJLayout.inset)
             .padding(.vertical, 12)
         }
-        .task(id: "\(model.auth.email ?? "")|\(collection ?? "")|\(model.saves.savedPnvKeys.count)") { await hydrate() }
+        .task(id: "\(model.auth.email ?? "")|\(collection ?? "")|\(attempt)|\(keys.joined(separator: ","))") { await hydrate() }
         .fullScreenCover(item: $viewing) { row in PnvReelsView(start: row, source: .rows(rows)).blocksMacNavigation(model).environment(model) }
     }
 

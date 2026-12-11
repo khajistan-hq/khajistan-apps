@@ -84,15 +84,22 @@ final class PigeonOverlay {
             try? await Task.sleep(for: .milliseconds(20))
         }
         // A flight may have started while these loaded.
-        guard !showing, colour.status == .readyToPlay, matte.status == .readyToPlay else { return }
+        // Still this arm's items too: a later arm replaces them while this one waits.
+        guard !showing, colourPlayer.currentItem === colour, mattePlayer.currentItem === matte,
+              colour.status == .readyToPlay, matte.status == .readyToPlay else { return }
         async let a: Bool = colourPlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
         async let b: Bool = mattePlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
         let seeked = await (a, b)
+        // Never preroll players another arm now owns (or a flight is playing: preroll at rate 1
+        // never returns, and the channel change awaits this call).
+        guard !Task.isCancelled, !showing, seeked.0, seeked.1,
+              colourPlayer.currentItem === colour, mattePlayer.currentItem === matte else { return }
         async let c: Bool = colourPlayer.preroll(atRate: 1)
         async let d: Bool = mattePlayer.preroll(atRate: 1)
         let rolled = await (c, d)
         // Armed only when both are at their first frame and warm, and still the players' items.
-        guard !Task.isCancelled, seeked.0, seeked.1, rolled.0, rolled.1, colourPlayer.currentItem === colour else { return }
+        guard !Task.isCancelled, !showing, rolled.0, rolled.1,
+              colourPlayer.currentItem === colour, mattePlayer.currentItem === matte else { return }
         armed = flight
     }
 
@@ -336,7 +343,8 @@ final class PigeonRenderer: NSObject, @unchecked Sendable {
     func stop() {
         // The display link sleeps between flights rather than waking 60 times a second for nothing.
         lock.withLock { running = false; link?.isPaused = true }
-        clear()
+        // Off the main actor: clear() asks for a drawable, which can wait.
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in self?.clear() }
         DispatchQueue.main.async { [layer] in
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -350,21 +358,25 @@ final class PigeonRenderer: NSObject, @unchecked Sendable {
     }
 
     @objc private func tick(_ link: CADisplayLink) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard running, let colourOut, let matteOut else { return }
-        let t = colourOut.itemTime(forHostTime: link.targetTimestamp)
-        guard colourOut.hasNewPixelBuffer(forItemTime: t),
-              let colour = colourOut.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) else { return }
-        if let matte = matteOut.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
-            matteTex = texture(matte, plane: 0, format: .r8Unorm)
+        // The lock covers the reads only: draw() can wait up to a second for a drawable, and
+        // stop() takes this lock on the main actor (2026-12-11).
+        let textures: (CVMetalTexture, CVMetalTexture)? = lock.withLock {
+            guard running, let colourOut, let matteOut else { return nil }
+            let t = colourOut.itemTime(forHostTime: link.targetTimestamp)
+            guard colourOut.hasNewPixelBuffer(forItemTime: t),
+                  let colour = colourOut.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) else { return nil }
+            if let matte = matteOut.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
+                matteTex = texture(matte, plane: 0, format: .r8Unorm)
+            }
+            colourTex = texture(colour, plane: -1, format: .bgra8Unorm)
+            let pts = t.seconds
+            if lastPTS >= 0, pts - lastPTS > 1.5 / 24 { skipped += Int(((pts - lastPTS) * 24).rounded()) - 1 }
+            frames += 1
+            lastPTS = pts
+            guard let colourTex, let matteTex else { return nil }
+            return (colourTex, matteTex)
         }
-        colourTex = texture(colour, plane: -1, format: .bgra8Unorm)
-        let pts = t.seconds
-        if lastPTS >= 0, pts - lastPTS > 1.5 / 24 { skipped += Int(((pts - lastPTS) * 24).rounded()) - 1 }
-        frames += 1
-        lastPTS = pts
-        draw()
+        if let textures { draw(textures.0, textures.1) }
     }
 
     private func texture(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat) -> CVMetalTexture? {
@@ -376,8 +388,8 @@ final class PigeonRenderer: NSObject, @unchecked Sendable {
         return out
     }
 
-    private func draw() {
-        guard let pipeline, let queue, let colourTex, let matteTex,
+    private func draw(_ colourTex: CVMetalTexture, _ matteTex: CVMetalTexture) {
+        guard let pipeline, let queue,
               let c = CVMetalTextureGetTexture(colourTex), let m = CVMetalTextureGetTexture(matteTex),
               let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()

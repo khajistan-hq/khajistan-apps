@@ -34,6 +34,11 @@ for i in range(im.n_frames):
 print(im.n_frames, "frames")
 PY
 ffmpeg -hide_banner -loglevel error -y -framerate 24 -i "$tmp/f%04d.png" \
-  -c:v hevc_videotoolbox -alpha_quality 1.0 -q:v 70 -tag:v hvc1 -pix_fmt bgra "$out"
-cp "$out" "$(cd "$(dirname "$0")/../.." && pwd)/tvos/KhajistanTV/Resources/Media/tuning-pigeon.mov"
+  -c:v hevc_videotoolbox -alpha_quality 1.0 -q:v 70 -tag:v hvc1 -pix_fmt bgra "$tmp/tuning-pigeon.mov"
+# Both copies are staged beside their destinations before either is replaced.
+tv="$(cd "$(dirname "$0")/../.." && pwd)/tvos/KhajistanTV/Resources/Media/tuning-pigeon.mov"
+cp "$tmp/tuning-pigeon.mov" "$out.new"
+cp "$tmp/tuning-pigeon.mov" "$tv.new"
+mv "$out.new" "$out"
+mv "$tv.new" "$tv"
 ls -l "$out"

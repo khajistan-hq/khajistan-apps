@@ -197,7 +197,8 @@ struct PageScrubber: View {
     var scrubbing: (Bool) -> Void = { _ in }
     let commit: () -> Void
     @Environment(\.palette) private var palette
-    @State private var held = false
+    // Resets by itself when the system cancels the touch, which onEnded never hears of.
+    @GestureState private var held = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -214,18 +215,15 @@ struct PageScrubber: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
+                .updating($held) { _, state, _ in state = true }
                 .onChanged { value in
-                    if !held { held = true; scrubbing(true) }
                     var f = min(max((value.location.x - 11) / width, 0), 1)
                     if rightToLeft { f = 1 - f }
                     page = (1 + f * Double(pages - 1)).rounded()
                 }
-                .onEnded { _ in
-                    held = false
-                    scrubbing(false)
-                    commit()
-                })
+                .onEnded { _ in commit() })
         }
+        .onChange(of: held) { _, now in scrubbing(now) }
         .frame(height: 44)
         .accessibilityElement()
         .accessibilityLabel("Page")

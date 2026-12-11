@@ -62,7 +62,13 @@ struct TVScreeningRoom: View {
             switch model.films.state {
             case .idle, .loading: TuningLoader("Loading\u{2026}").frame(maxWidth: .infinity)
             case .locked: PreviewLock(about: "Films from the Middle World to watch on this TV.") { await model.films.load() }
-            case .failed(let message): Text(message).kjBody()
+            // 2026-12-11: a failed read could not be asked again without a new password.
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 20) {
+                    Text(message).kjBody()
+                    Button { Task { await model.films.load() } } label: { Text("Try again").kjKicker() }
+                        .buttonStyle(HouseButtonStyle())
+                }
             case .ready: shelves
             }
         }

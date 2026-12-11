@@ -306,6 +306,9 @@ final class ChatFeed {
     private(set) var hasLoaded = false
     /// Moderation changes already applied (id and time), so the overlap does not apply one twice.
     @ObservationIgnored private var applied: Set<String> = []
+    /// Lines the desk hid, or this account reported or deleted: a history or poll answer that was
+    /// already on the wire must not put one back (CodeRabbit, 2026-12-11). A restore clears it.
+    @ObservationIgnored private var gone: Set<Int64> = []
     @ObservationIgnored private var pollTask: Task<Void, Never>?
 
     var hasOlder: Bool { !reachedStart }
@@ -348,7 +351,7 @@ final class ChatFeed {
         }
         error = nil
         if rows.count < ChatAPI.historyLimit { reachedStart = true }
-        for row in rows { all[row.id] = row }
+        for row in rows where !gone.contains(row.id) { all[row.id] = row }
         loaded = true
         // The cursor is the oldest line FETCHED, not the oldest still held: a reported or deleted
         // line leaves `all` and must not move the page back over lines already read.
@@ -364,7 +367,7 @@ final class ChatFeed {
         let token = await account()?.token
         if let request = ChatAPI.newerRequest(room: room.slug, after: newest, token: token) {
             if let rows: [ChatMessage] = await fetch(request) {
-                for row in rows { all[row.id] = row }
+                for row in rows where !gone.contains(row.id) { all[row.id] = row }
                 newest = max(newest, rows.map(\.id).max() ?? newest)
                 error = nil
             } else {
@@ -375,15 +378,24 @@ final class ChatFeed {
         // window moves only when the read succeeds, so a dropped request loses nothing.
         if let request = ChatAPI.statesRequest(room: room.slug, since: statesSince.addingTimeInterval(-60), token: token),
            let states: [ChatLineState] = await fetch(request) {
-            for change in states where applied.insert("\(change.message_id)|\(change.at)").inserted {
+            // Oldest change first: the answer has no order, and a restore listed before the hide
+            // it followed would otherwise leave the line gone (CodeRabbit, 2026-12-11).
+            let ordered = states.enumerated().sorted {
+                let a = ChatClock.date($0.element.at) ?? .distantPast, b = ChatClock.date($1.element.at) ?? .distantPast
+                return (a, $0.offset) < (b, $1.offset)
+            }.map(\.element)
+            for change in ordered where !applied.contains("\(change.message_id)|\(change.at)") {
                 if change.state == "visible" {
                     // Restored by the desk: fetch it again, as the house rules promise it comes back.
-                    if let rows: [ChatMessage] = await fetch(ChatAPI.lineRequest(id: change.message_id, token: token)) {
-                        for row in rows { all[row.id] = row }
-                    }
+                    // A failed fetch stays pending: not marked applied, and the window stops at it.
+                    guard let rows: [ChatMessage] = await fetch(ChatAPI.lineRequest(id: change.message_id, token: token)) else { break }
+                    gone.remove(change.message_id)
+                    for row in rows { all[row.id] = row }
                 } else {
+                    gone.insert(change.message_id)
                     all[change.message_id] = nil
                 }
+                applied.insert("\(change.message_id)|\(change.at)")
                 if let at = ChatClock.date(change.at), at > statesSince { statesSince = at }
             }
         }
@@ -413,6 +425,7 @@ final class ChatFeed {
         guard let (data, response) = try? await session.data(for: request) else { return "That did not reach the desk." }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 201 || status == 204 {
+            gone.insert(line.id)
             all[line.id] = nil
             publish()
             return "Reported. It is with the desk."
@@ -427,6 +440,7 @@ final class ChatFeed {
         guard let (data, response) = try? await session.data(for: ChatAPI.deleteRequest(messageId: line.id, token: me.token)),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let deleted = try? JSONDecoder().decode([[String: Int64]].self, from: data), !deleted.isEmpty else { return false }
+        gone.insert(line.id)
         all[line.id] = nil
         publish()
         return true

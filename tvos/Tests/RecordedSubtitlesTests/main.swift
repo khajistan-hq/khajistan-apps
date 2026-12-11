@@ -22,6 +22,7 @@ let ur = "WEBVTT\n\nNOTE machine subtitles\n\n00:00:01.000 --> 00:00:05.000\nØ§Ø
 struct Main {
     @MainActor static func main() async {
         var failed = 0
+        var skipped = 0
         let cases: [(String, @MainActor () async throws -> Void)] = [
             ("several files: opener, cues, step through and off", {
                 let subs = RecordedSubtitles()
@@ -102,7 +103,8 @@ struct Main {
                 try expect(Array(subs.tracks.map(\.code).prefix(2)) == ["en", "fa"], "manifest tracks \(subs.tracks)")
                 subs.addFiles([(.init(code: "ur", label: "Urdu"), ur)], first: nil) { 2.0 }
                 try expect(subs.tracks.last?.code == "ur" && subs.tracks.filter { $0.code == "ur" }.count == 1, "Urdu added beside them")
-                while subs.current != "ur" { subs.cycle() }
+                for _ in 0...subs.tracks.count where subs.current != "ur" { subs.cycle() }
+                try expect(subs.current == "ur", "cycling reaches Urdu within one lap: \(String(describing: subs.current))")
                 try expect(subs.handOff(), "handed to AVPlayer")
                 try expect(subs.isHandedOff, "AVPlayer draws now")
                 try expect(subs.current != nil && subs.current != "ur", "a manifest language it can draw, not the Urdu file: \(String(describing: subs.current))")
@@ -138,10 +140,10 @@ struct Main {
         ]
         for (name, body) in cases {
             do { try await body(); print("PASS \(name)") }
-            catch let skip as Skip { print("SKIP \(name): \(skip.reason)") }
+            catch let skip as Skip { skipped += 1; print("SKIP \(name): \(skip.reason)") }
             catch { failed += 1; print("FAIL \(name): \(error)") }
         }
-        print("\(cases.count) tests: \(cases.count - failed) passed, \(failed) failed")
+        print("\(cases.count) tests: \(cases.count - failed - skipped) passed, \(failed) failed, \(skipped) skipped")
         exit(failed == 0 ? 0 : 1)
     }
 }

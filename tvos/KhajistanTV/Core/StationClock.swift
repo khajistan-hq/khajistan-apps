@@ -296,8 +296,10 @@ enum StationClock {
                 if s > at && s < bestAt { best = (slot, yesterdayIso); bestAt = s }
             }
         }
-        if let best { return best }
-        guard today != nil, let from = dayNumber(iso) else { return nil }
+        // A strip filed past 86400 is on a later day's clock, where a later day's own strip may start
+        // earlier (00:30 against 02:00): only a start inside today ends the search here (2026-12-11).
+        if let best, bestAt <= daySeconds { return best }
+        guard best != nil || today != nil, let from = dayNumber(iso) else { return nil }
         // Nothing more today: the earliest strip on any later day of the loaded month, not only
         // tomorrow (Fable, 2026-11-16). antenna-indus opens on 12 November, and reading one day
         // ahead left it with no return time from the 1st to the 10th. A later day's strip is placed
@@ -314,6 +316,7 @@ enum StationClock {
                 if s < laterAt { later = (slot, d.date); laterAt = s }
             }
         }
+        if let best, laterAt >= bestAt { return best }
         return later
     }
 
@@ -841,6 +844,13 @@ enum StationClock {
                 if let prior = raw.last?.slot, start < prior.end.addingTimeInterval(1) { start = prior.end }
                 var end = began.addingTimeInterval(runSeconds(air.programme))
                 if let slotEnd = date(iso: air.date, second: air.slot.endSecond), slotEnd < end { end = slotEnd }
+                // A strip carried over midnight gives way to the day's own strip when that starts (locate
+                // reads the day's own first), so the block ends there, not at the carried strip's end (2026-12-11).
+                let here = stationNow(at)
+                if air.date != here.iso,
+                   let next = nextSlot(p, channel: channelId, iso: here.iso, minute: here.minutes, second: Double(here.seconds)), next.date == here.iso,
+                   let ahead = secondsAhead(next, iso: here.iso, second: Double(here.seconds)),
+                   case let takeover = Date(timeIntervalSince1970: whole + ahead), takeover > at, takeover < end { end = takeover }
                 // The clock reads whole seconds: a programme ending inside this second is over.
                 end = max(end, Date(timeIntervalSince1970: whole + 1))
                 raw.append((GuideSlot(start: start, end: end, title: air.guideLine, songs: isSong(air.programme)),   // with its Roman form after a Persian name (PR 103)
@@ -923,6 +933,9 @@ enum ServerClock {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var skew: TimeInterval = 0
     nonisolated(unsafe) private static var reading: Task<TimeInterval?, Never>?
+    /// Which request is the newest. A reading from an older one (its send time on a clock since
+    /// corrected) is not published (2026-12-11).
+    nonisolated(unsafe) static var generation = 0
 
     /// Server time minus device time, in seconds; 0 while no reading is held or the device is close.
     static var currentSkew: TimeInterval { lock.withLock { skew } }
@@ -930,11 +943,15 @@ enum ServerClock {
 
     /// +0.5: the header truncates to the second. Returns the skew now in force.
     @discardableResult
-    static func apply(server: Date, sent: Date, received: Date) -> TimeInterval {
+    static func apply(server: Date, sent: Date, received: Date, generation request: Int? = nil) -> TimeInterval {
         guard received >= sent else { return currentSkew }
         let midpoint = sent.addingTimeInterval(received.timeIntervalSince(sent) / 2)
         let s = server.addingTimeInterval(0.5).timeIntervalSince(midpoint)
-        return lock.withLock { skew = abs(s) > floor ? s : 0; return skew }
+        return lock.withLock {
+            if let request, request != generation { return skew }
+            skew = abs(s) > floor ? s : 0
+            return skew
+        }
     }
 
     static func parseHTTPDate(_ text: String?) -> Date? {
@@ -953,6 +970,8 @@ enum ServerClock {
     static func sync(clockFile: URL, session: URLSession = .shared, force: Bool = false) async -> TimeInterval {
         let task: Task<TimeInterval?, Never> = lock.withLock {
             if !force, let reading { return reading }
+            generation += 1
+            let mine = generation
             let made = Task<TimeInterval?, Never> {
                 var request = URLRequest(url: clockFile.appending(queryItems: [URLQueryItem(name: "clock", value: String(Int(Date().timeIntervalSince1970 * 1000)))]),
                                          cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: wait)
@@ -961,7 +980,7 @@ enum ServerClock {
                 guard let (_, response) = try? await session.data(for: request),
                       let server = parseHTTPDate((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Date"))
                 else { return nil }
-                return apply(server: server, sent: sent, received: Date())
+                return apply(server: server, sent: sent, received: Date(), generation: mine)
             }
             reading = made
             return made

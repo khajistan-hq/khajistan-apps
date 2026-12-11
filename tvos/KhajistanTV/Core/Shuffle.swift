@@ -200,6 +200,8 @@ struct SurfHistory {
     /// never the pick), then the next unvisited channel of `choice`'s own cycle.
     mutating func press(_ catalogue: SurfCatalogue, for choice: SurfChoice, onAir: Channel?) -> Channel? {
         update(catalogue, for: choice)
+        // Nothing but the channel on air: there is no other to pick, and a new cycle would hand it back (2026-12-11).
+        if let onAir, !catalogue.channels.contains(where: { $0.id != onAir.id }) { return nil }
         if let onAir { visit(onAir, for: choice) }
         if let channel = next(for: choice) { return channel }
         // A list that keeps failing holds the cycle open, so a spent pool would leave Surf dead

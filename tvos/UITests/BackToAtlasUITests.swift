@@ -13,7 +13,7 @@ final class BackToAtlasUITests: XCTestCase {
             XCTAssertTrue(tab.waitForExistence(timeout: 10), "the top bar must offer \(section)")
             XCTAssertTrue(kjFocusTopBar(tab, app: app), "\(section) must take focus in the top bar")
             XCUIRemote.shared.press(.select)
-            XCTAssertFalse(regions.firstMatch.waitForExistence(timeout: 3), "\(section) must replace the atlas")
+            XCTAssertTrue(regions.firstMatch.waitForNonExistence(timeout: 10), "\(section) must replace the atlas")
             XCUIRemote.shared.press(.menu)
             XCTAssertTrue(regions.firstMatch.waitForExistence(timeout: 15), "Back from \(section) must return to the atlas")
         }
@@ -33,7 +33,7 @@ final class BackToAtlasUITests: XCTestCase {
             XCUIRemote.shared.press(.select)
         }
         open("Transmission")
-        XCTAssertFalse(regions.firstMatch.waitForExistence(timeout: 3), "Transmission must replace the atlas")
+        XCTAssertTrue(regions.firstMatch.waitForNonExistence(timeout: 10), "Transmission must replace the atlas")
         let transmission = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'transmission'")).firstMatch
         XCTAssertTrue(transmission.waitForExistence(timeout: 15), "Transmission must show")
         open("Account")
@@ -72,7 +72,7 @@ final class BackToAtlasUITests: XCTestCase {
         XCTAssertTrue(opened.exists, "a region row has focus")
         let id = opened.identifier
         XCUIRemote.shared.press(.select)
-        XCTAssertFalse(regions.firstMatch.waitForExistence(timeout: 5), "the region page must replace the map")
+        XCTAssertTrue(regions.firstMatch.waitForNonExistence(timeout: 10), "the region page must replace the map")
         kjPause(2)
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(app.buttons[id].waitForExistence(timeout: 15), "Back pops to the front")
@@ -110,7 +110,7 @@ final class BackToAtlasUITests: XCTestCase {
         XCTAssertTrue(kjFocusRegions(app), "focus must reach the region list")
         XCTAssertTrue(focused.exists, "a region must take focus in the list")
         XCUIRemote.shared.press(.select)
-        XCTAssertFalse(regions.firstMatch.waitForExistence(timeout: 5), "the region page must replace the map")
+        XCTAssertTrue(regions.firstMatch.waitForNonExistence(timeout: 10), "the region page must replace the map")
         XCTAssertTrue(kjIntoTopBar(app), "focus must reach the top bar")
         XCTAssertTrue(app.buttons["nav-receiver"].hasFocus, "Up from a region page lands on the Receiver tab")
         XCUIRemote.shared.press(.menu)

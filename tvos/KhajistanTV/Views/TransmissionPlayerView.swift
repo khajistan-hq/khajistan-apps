@@ -397,7 +397,8 @@ struct TransmissionPlayerView: View {
                     trailing: ["\u{25CF} " + store.channelName(store.channelNumber)],
                     // The station clock's answer (StationClock.withNextProgramme, the site's rule).
                     upNext: air.nextName.flatMap { name in air.nextAt.map { ($0, upNextName(name, air)) } },
-                    accessory: chips.isEmpty ? nil : AnyView(stripControls)
+                    // 2026-12-11: every control drawn, dim ones too: a paused one-channel picture keeps its PiP chip.
+                    accessory: subtitlesShown || visualizerOffered || guideShown || pipShown ? AnyView(stripControls) : nil
                 )
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stripHeight = $0 }
@@ -535,6 +536,8 @@ struct TransmissionPlayerView: View {
         StripChipStyle.face(Text(subtitles.label), isOn: subtitles.current != nil, selected: armed == .subtitles)
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("subtitlesControl")
+            // 2026-12-11: VoiceOver's activation works it as the armed remote does, once tracks are read.
+            .accessibilityAction { if captionsAllowed, !subtitles.tracks.isEmpty { subtitles.cycle(); wake() } }
             // Lit by the remote rather than focused: tests and VoiceOver read it as selected.
             .accessibilityAddTraits(armed == .subtitles ? .isSelected : [])
     }
@@ -645,7 +648,8 @@ struct TransmissionPlayerView: View {
             Task {
                 try? await Task.sleep(for: .milliseconds(Int(ClickTally.window * 1000)))
                 // Not after the viewer has left: the wait can outlive the screen (Menu inside the window).
-                if clicks.settle(at), !left { perform(RemoteMap.action(.click, in: .picture)) }
+                // Nor behind the guide, opened inside the window by a press of Down.
+                if clicks.settle(at), !left, guideGrid == nil { perform(RemoteMap.action(.click, in: .picture)) }
             }
         }
     }
@@ -703,7 +707,9 @@ struct TransmissionPlayerView: View {
         let row = guideRows[grid.row]
         if !grid.onChannel, let index = grid.lit(in: row.slots) {
             let slot = row.slots[index]
-            if !slot.isOffAir, slot.contains(grid.now) { pick(row.number) }
+            // 2026-12-11: against the clock now; the grid's own is up to 30 s old, and a programme
+            // that ended since would tune the next one.
+            if !slot.isOffAir, slot.contains(TransmissionStore.now()) { pick(row.number) }
             return
         }
         guard !switching, row.number != store.channelNumber, holdsFocus else { return }
@@ -1322,7 +1328,8 @@ struct TransmissionPlayerView: View {
         hideTask = Task {
             try? await Task.sleep(for: OverlayTiming.idle)
             // The strip stays while a control is lit or the guide is open.
-            if !Task.isCancelled, armed == nil, guideGrid == nil {
+            // 2026-12-11: VoiceOver or Switch Control switched on during the wait keeps the strip.
+            if !Task.isCancelled, armed == nil, guideGrid == nil, OverlayTiming.hidesItself {
                 overlayVisible = false
             }
         }

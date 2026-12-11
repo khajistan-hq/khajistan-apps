@@ -281,8 +281,10 @@ final class TransmissionStore {
     /// a set that kept playing would notice (20 s, as on the website).
     func resyncClock() async {
         let before = ServerClock.currentSkew
+        let started = generation
         let after = await ServerClock.sync(clockFile: Self.clockFile, force: true)
-        guard abs(after - before) > 20, case .onAir = phase else { return }
+        // A paused programme stays paused (as accessDidChange): only Play starts it again.
+        guard abs(after - before) > 20, started == generation, player.state != .paused, case .onAir = phase else { return }
         await rejoinLive()
     }
 

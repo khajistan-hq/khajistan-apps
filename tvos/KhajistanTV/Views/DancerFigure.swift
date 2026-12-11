@@ -825,14 +825,17 @@ private func cigarette(_ g: inout Pen, _ b: Body, u: Double, t0: Double, lit: Do
     let mx = b.hr * 0.9, my = b.headY + b.hr * 0.25, len = b.hr * 1.5
     let t = max(2, b.thick * 0.34)
     g.fillStyle = g.C.ink
-    if gone < 1 {                                          // in the mouth, tip lit
+    var px = mx + len, py = my                             // where the tip, and so the smoke, is
+    if gone == 0 {                                         // in the mouth, tip lit
         g.fillRect(mx, my - t / 2, len, t)
         if lit > 0 { g.fillStyle = g.C.green; g.fillRect(mx + len - t, my - t * 0.9, t * 1.8, t * 1.8) }
-    } else {                                               // flicked into the wings
-        g.fillRect(mx + side * gone * H * 0.9, my - sin(gone * .pi) * H * 0.22 + gone * H * 0.3, t * 2, t)
+    } else {                                               // flicked into the wings (2026-12-11: drawn in flight, not held at the mouth until the end)
+        px = mx + side * gone * H * 0.9
+        py = my - sin(gone * .pi) * H * 0.22 + gone * H * 0.3
+        g.fillRect(px, py, t * 2, t)
     }
     if lit == 0 { return }
-    plume(&g, b, x: mx + len, y: my, u: u, t0: t0, H: H, rot: rot)
+    plume(&g, b, x: px, y: py, u: u, t0: t0, H: H, rot: rot)
 }
 
 /// Smoke off a cigarette, steam off a cup: five squares rising, spreading and fading. `rot` turns

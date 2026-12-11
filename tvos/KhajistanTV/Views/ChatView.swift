@@ -38,7 +38,14 @@ struct ChatView: View {
         .padding(.horizontal, KJLayout.inset)
         .padding(.top, 32)
         .kjBody()
-        .task { await store.start() }
+        .task {
+            await store.start()
+            // A room card on Home opens its own room.
+            if let slug = model.chatRoomSlug {
+                model.chatRoomSlug = nil
+                if let chosen = store.groups.flatMap(\.rooms).first(where: { $0.slug == slug }) { room = chosen }
+            }
+        }
         .task(id: model.auth.session?.userId) { await store.loadAccount() }
         .task(id: room?.slug) { await follow(room) }
         .kjFullScreenCover(item: $viewing) { row in

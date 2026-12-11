@@ -162,6 +162,9 @@ struct ChannelsView: View {
 
     @ViewBuilder
     private var results: some View {
+        // The camera shelf leads and has landed: it stays playable while the main shard loads or
+        // fails (2026-12-11), above the loader or the error.
+        if camerasFirst && camerasLoaded && !mainLoaded { cameraShelf }
         if let message = errorText {
             VStack(alignment: .leading, spacing: 28) {
                 Text(message)

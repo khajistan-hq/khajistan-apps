@@ -189,7 +189,8 @@ struct TVProductScreen: View {
             }
         }
         .focusSection()
-        if added { Text("In the bag.").kjSmall(faint: true).accessibilityIdentifier("tvadded") }
+        // Only while that line is still in the bag: removing it there takes the note away (2026-12-11).
+        if added, let chosen, model.bag.lines.contains(where: { $0.variantID == chosen.id }) { Text("In the bag.").kjSmall(faint: true).accessibilityIdentifier("tvadded") }
     }
 
     private func optionChips(_ product: StorefrontProduct, chosen: StorefrontVariant?) -> some View {

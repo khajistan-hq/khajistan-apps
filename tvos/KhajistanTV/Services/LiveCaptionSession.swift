@@ -40,6 +40,9 @@ final class LiveCaptionSession {
     @ObservationIgnored private var leaseDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var deliveryStarted = false
     @ObservationIgnored private var sessionAccessGeneration: Int?
+    /// The token that registered this demand, held in memory only, so a stop after an account
+    /// change still releases it (owner 2026-12-11). Forgotten as soon as that stop is sent.
+    @ObservationIgnored private var demandToken: String?
     @ObservationIgnored private var accessObserver: UUID?
 
     @ObservationIgnored private let auth: AuthStore
@@ -365,8 +368,12 @@ final class LiveCaptionSession {
         guard let channel else { return nil }
         let gen = generation
         let session = billingSession
-        guard let token = try? await auth.validAccessToken(), !Task.isCancelled,
-              gen == generation, self.channel?.id == channel.id else { return nil }
+        let access = sessionAccessGeneration
+        // The demand belongs to the account that turned captions on: never ask for it with another's token.
+        guard let access, access == auth.accessGeneration,
+              let token = try? await auth.validAccessToken(), !Task.isCancelled,
+              gen == generation, self.channel?.id == channel.id, access == auth.accessGeneration else { return nil }
+        demandToken = token
         let request = CaptionRules.demandRequest(action: action, channelId: channel.id, viewerId: viewerId,
                                                  sessionId: session, accessToken: token)
         guard let (data, _) = try? await urlSession.data(for: request) else { return nil }
@@ -390,14 +397,23 @@ final class LiveCaptionSession {
         if wasOn, let channel {
             let request = (channel.id, viewerId, billingSession)
             let access = sessionAccessGeneration
+            let held = demandToken
             Task {
-                guard let access, access == auth.accessGeneration,
-                      let token = try? await auth.validAccessToken(), access == auth.accessGeneration else { return }
+                guard let access else { return }
+                // Same account: a fresh token. Account changed (owner 2026-12-11): the token that
+                // registered the demand releases it, so the old account is not charged until the lease lapses.
+                let token: String
+                if access == auth.accessGeneration, let fresh = try? await auth.validAccessToken(), access == auth.accessGeneration {
+                    token = fresh
+                } else if let held {
+                    token = held
+                } else { return }
                 _ = try? await urlSession.data(for: CaptionRules.demandRequest(
                     action: "stop", channelId: request.0, viewerId: request.1, sessionId: request.2, accessToken: token))
             }
         }
         billingSession = nil
+        demandToken = nil
         isOn = false
         acceptedBilling = false; deliveryStarted = false; sessionAccessGeneration = nil
         leaseExpiry = nil; leaseDeadline = nil

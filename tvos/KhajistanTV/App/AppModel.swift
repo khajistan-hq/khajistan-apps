@@ -68,7 +68,10 @@ final class AppModel {
     var restoring: RadioAway?
     /// A Transmission channel playing in the picture-in-picture window. The store keeps the
     /// channel running (handovers included) while the player screen is closed.
-    var transmissionPiP: PictureInPicture?
+    var transmissionPiP: PictureInPicture? {
+        // The window carries one player: no cut to the other one while it is open (ProgrammeCue).
+        didSet { transmission.cuesNext = transmissionPiP == nil }
+    }
     /// A Screening Room film playing in the picture-in-picture window, its player screen closed.
     var filmPiP: FilmAway?
     /// Bumped to send focus to the top bar's current tab (TopBar). Up from the first shelf of the

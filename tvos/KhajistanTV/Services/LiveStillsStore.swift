@@ -140,7 +140,7 @@ final class LiveStills {
             while let self, !Task.isCancelled, current == self.visit, !self.plan.exhausted {
                 // A grab plays a muted player, and playing can take the audio session from another
                 // app's music: no still while something else is sounding.
-                if self.costly || self.heldBack || AVAudioSession.sharedInstance().isOtherAudioPlaying {
+                if self.captureBlocked {
                     try? await Task.sleep(for: .seconds(1))
                     continue
                 }
@@ -157,16 +157,27 @@ final class LiveStills {
                    !Task.isCancelled, current == self.visit {
                     self.store(image, for: id)
                 }
-                self.plan.finished()
+                // A replaced visit has a plan of its own now, and its still may be under way.
+                if current == self.visit { self.plan.finished() }
             }
             if let self, current == self.visit { self.driver = nil }
         }
+    }
+
+    /// Why no still may be taken now: a costly connection, a page's own picture starting up, or
+    /// another app's sound.
+    private var captureBlocked: Bool {
+        costly || heldBack || AVAudioSession.sharedInstance().isOtherAudioPlaying
     }
 
     /// Plays the channel muted on a player of its own, at the stream's lowest picture, until one
     /// frame arrives, then lets go of it.
     private func grab(_ channel: Channel) async -> UIImage? {
         guard let url = try? await receiver.resolve(channel), !Task.isCancelled else { return nil }
+        // The resolve can take seconds: a hero picture may have started meanwhile. Wait it out, as
+        // the loop does, rather than start a decoder beside it (2026-12-11).
+        while captureBlocked, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
+        guard !Task.isCancelled else { return nil }
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": KJConfig.userAgent]])
         let item = AVPlayerItem(asset: asset)
         item.preferredMaximumResolution = Self.maxSize
@@ -191,7 +202,8 @@ final class LiveStills {
             let time = item.currentTime()
             guard time.isNumeric, output.hasNewPixelBuffer(forItemTime: time),
                   let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { continue }
-            return Self.image(from: buffer)
+            // A dark first frame (a fade-in) is not the answer: a picture may follow within the limit.
+            if let image = Self.image(from: buffer) { return image }
         }
         return nil
     }

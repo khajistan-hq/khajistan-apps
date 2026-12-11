@@ -97,21 +97,30 @@ struct ClickTally: Equatable {
     static let window: TimeInterval = 0.3
     enum Outcome: Equatable { case wait, double }
     private(set) var pending: TimeInterval?
+    /// A click whose window ran out before its wait came back to settle it, and a later click came
+    /// first (2026-12-11: a second click at 0.31 s replaced the first, which then settled nothing).
+    /// It is still a single click, and `settle` still owes it.
+    private var lapsed: TimeInterval?
 
     mutating func click(at time: TimeInterval) -> Outcome {
         if let first = pending, time - first <= Self.window {
             pending = nil
             return .double
         }
+        if let first = pending { lapsed = first }
         pending = time
         return .wait
     }
 
     /// Forgets a click still waiting: the viewer has left, and its wait must settle nothing.
-    mutating func cancel() { pending = nil }
+    mutating func cancel() { pending = nil; lapsed = nil }
 
     /// True when the click made at `time` still stands alone: it is a single click, and is spent.
     mutating func settle(_ time: TimeInterval) -> Bool {
+        if lapsed == time {
+            lapsed = nil
+            return true
+        }
         guard pending == time else { return false }
         pending = nil
         return true

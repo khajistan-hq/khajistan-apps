@@ -81,7 +81,7 @@ final class SkinWalkUITests: XCTestCase {
             app.terminate()
 
             // The station: the tab plays channel 1 at once, and the player.
-            app = launch(["-kjskin", skin, "-kjtab", "transmission", "-kjschedulefile", scheduleFile, "-kjnow", "2026-10-15T14:10:00+05:00", "-kj.transmission.lastChannel", "1"])
+            app = launch(["-kjskin", skin, "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", scheduleFile, "-kjnow", "2026-10-15T14:10:00+05:00", "-kj.transmission.lastChannel", "1"])
             // The tab plays the channel at once (-kj.transmission.lastChannel; owner, 2026-11-28).
             let upNext = app.descendants(matching: .any)["upNext"]
             XCTAssertTrue(upNext.waitForExistence(timeout: 20), "\(skin): the player must list what is up next")
@@ -106,7 +106,7 @@ final class SkinWalkUITests: XCTestCase {
     /// schedule asks for it without a schedule file), the sign-in sheet, and the atlas switch.
     func testFormsInEverySkin() {
         for skin in skins {
-            var app = launch(["-kjskin", skin, "-kjtab", "transmission", "-kj.transmission.lastChannel", "1"])
+            var app = launch(["-kjskin", skin, "-kjtab", "transmission", "-kjnowayguide", "YES", "-kj.transmission.lastChannel", "1"])
             let page = app.staticTexts["transmissionState"]
             XCTAssertTrue(page.waitForExistence(timeout: 30))
             wait(upTo: 30) { (page.value as? String) != "Loading" }
@@ -152,7 +152,7 @@ final class SkinWalkUITests: XCTestCase {
     /// goes when the overlay is woken, so the line is never on screen twice. The lead is stretched
     /// to a day so the slot on air is always inside it.
     func testHandoverNoticeOnlyWhileTheOverlayIsHidden() {
-        let app = launch(["-kjskin", "day", "-kjtab", "transmission", "-kjschedulefile", scheduleFile, "-kjnow", "2026-10-15T14:10:00+05:00", "-kjhandoverlead", "86400", "-kj.transmission.lastChannel", "1"])
+        let app = launch(["-kjskin", "day", "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", scheduleFile, "-kjnow", "2026-10-15T14:10:00+05:00", "-kjhandoverlead", "86400", "-kj.transmission.lastChannel", "1"])
         // The tab plays the channel at once (-kj.transmission.lastChannel; owner, 2026-11-28).
         let notice = app.descendants(matching: .any)["handoverNotice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 30), "the notice comes up once the overlay hides")

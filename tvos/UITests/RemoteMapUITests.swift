@@ -116,7 +116,7 @@ final class RemoteMapUITests: XCTestCase {
         let schedule = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/programming-2026-11-08.json").path
         let app = XCUIApplication()
-        app.launchArguments = ["-kjskin", "day", "-kjtab", "transmission", "-kjschedulefile", schedule,
+        app.launchArguments = ["-kjskin", "day", "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", schedule,
                                "-kjnow", "2026-11-08T12:10:00+05:00", "-kj.transmission.lastChannel", "14"]
         kjLaunch(app)
         // The tab plays the channel at once (-kj.transmission.lastChannel; owner, 2026-11-28).

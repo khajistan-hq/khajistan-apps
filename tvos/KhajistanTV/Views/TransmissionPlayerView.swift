@@ -21,6 +21,10 @@ struct TransmissionPlayerView: View {
     /// Closes the screen when UIKit presented it (TopScreen, a restore from the PiP window);
     /// SwiftUI's dismiss otherwise.
     var close: (() -> Void)? = nil
+    /// Opened from the Transmission tab: the guide comes up full screen first, the channel in its
+    /// window (owner, 2026-12-11: "when transmission is clicked on apple tv it should show the
+    /// guide on full screen first, same when you exit transmission").
+    var opensGuide = false
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -59,6 +63,19 @@ struct TransmissionPlayerView: View {
     /// Rows read before the half hour turned or a month came in: they keep their blocks on screen
     /// until the new reading lands, so a refill never blanks them.
     @State private var guideStale: Set<Int> = []
+    /// The guide the tab asked for is still to open (it waits for the sign-on cover to lift).
+    @State private var guideOwed = false
+    /// Whether the guide comes up on the way in and out. UI tests about the picture itself launch
+    /// with `-kjnowayguide YES` (DEBUG only), so they start on the picture as before.
+    static var wayGuide: Bool {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "kjnowayguide") { return false }
+        #endif
+        return true
+    }
+    /// The guide on screen is the one shown on the way in or out: Back from it leaves the screen.
+    /// One opened with Down closes on Back, back to the picture.
+    @State private var guideLeaves = false
     @State private var pip = PictureInPicture()
     /// Set when the picture went to the corner window: the screen closes, the channel plays on.
     @State private var handedToPiP = false
@@ -154,7 +171,12 @@ struct TransmissionPlayerView: View {
         .onExitCommand {
             // Back closes the guide, then lets go of a lit control, as the Receiver does.
             if guideGrid != nil {
-                closeGuide()
+                if guideLeaves {
+                    leave()
+                    if let close { close() } else { dismiss() }
+                } else {
+                    closeGuide()
+                }
                 return
             }
             var soundOnly = false
@@ -172,6 +194,12 @@ struct TransmissionPlayerView: View {
                 overlayVisible = false
                 return
             }
+            // On the way out the guide comes up full screen first; Back from it leaves.
+            if Self.wayGuide, guideOffered {
+                openGuide()
+                guideLeaves = guideGrid != nil
+                if guideLeaves { return }
+            }
             leave()
             if let close { close() } else { dismiss() }
         }
@@ -187,13 +215,17 @@ struct TransmissionPlayerView: View {
         }
         // A control cannot stay lit once it is gone from the strip.
         .onChange(of: pipOffered) { _, offered in if !offered, armed == .pip { armed = nil } }
-        .onChange(of: guideOffered) { _, offered in if !offered, armed == .guide { armed = nil } }
+        .onChange(of: guideOffered) { _, offered in
+            if !offered, armed == .guide { armed = nil }
+            openOwedGuide()
+        }
         .onChange(of: visualizerOffered) { _, offered in if !offered, armed == .visualizer { armed = nil } }
         // Off air or re-tuning: the strip's controls go with the picture. The guide stays.
         .onChange(of: isOnAir) { _, onAir in if !onAir { armed = nil } }
         .onChange(of: store.player.state) { wake(); showNumberWhenTuned() }
         // The last channel's number goes at once: it must not sit over the next one.
         .onChange(of: store.channelNumber) {
+            openOwedGuide()
             plateTask?.cancel()
             plateChannel = nil
             plateOwed = true
@@ -219,7 +251,12 @@ struct TransmissionPlayerView: View {
 
     var body: some View {
         screen
-        .task { await start() }
+        .task {
+            guideOwed = opensGuide && Self.wayGuide
+            openOwedGuide()
+            await start()
+            openOwedGuide()
+        }
         #if DEBUG
         // `-kjautoswitch 6` switches channel that many times, fifteen seconds apart, so the
         // switch can be measured on a device with no one at the remote.
@@ -948,7 +985,17 @@ struct TransmissionPlayerView: View {
         withAnimation(GuideRowsWindow<EmptyView>.motion(from: guideGrid?.row ?? grid.row, to: grid.row, reduceMotion: reduceMotion)) { guideGrid = grid }
     }
 
+    /// The guide the tab asked for, once it can open and the store holds the chosen channel (it
+    /// opens lit on the store's channel; before the tune that is the last one, or none).
+    private func openOwedGuide() {
+        guard guideOwed, guideOffered, store.channelNumber == channel, !gone else { return }
+        guideOwed = false
+        openGuide()
+        guideLeaves = guideGrid != nil
+    }
+
     private func closeGuide() {
+        guideLeaves = false
         withAnimation(CardMotion.panel(reduceMotion: reduceMotion)) { guideGrid = nil }
         // A finger still down when the guide closes has done its work: it does not open it again.
         swipe.opened = true

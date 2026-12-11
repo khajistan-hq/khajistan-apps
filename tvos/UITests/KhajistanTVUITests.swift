@@ -88,7 +88,7 @@ final class KhajistanTVUITests: XCTestCase {
 
     func testKhajistanTVTab() {
         let app = XCUIApplication()
-        app.launchArguments = ["-kjtab", "transmission"]
+        app.launchArguments = ["-kjtab", "transmission", "-kjnowayguide", "YES"]
         kjLaunch(app)
 
         // The phase is the screen's accessibility value, so the screen carries no marker word. A

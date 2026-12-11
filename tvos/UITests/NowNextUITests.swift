@@ -18,7 +18,7 @@ final class NowNextUITests: XCTestCase {
     private func open(channel: Int, skin: String, now: String = "2026-11-08T12:10:00+05:00") -> XCUIApplication {
         let app = XCUIApplication()
         // The tab plays the last channel watched at once (owner, 2026-11-28): the test names it.
-        app.launchArguments = ["-kjskin", skin, "-kjtab", "transmission", "-kjschedulefile", schedule,
+        app.launchArguments = ["-kjskin", skin, "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", schedule,
                                "-kjnow", now, "-kj.transmission.lastChannel", "\(channel)"]
         kjLaunch(app)
         XCTAssertTrue(app.descendants(matching: .any)["transmissionChannel"].waitForExistence(timeout: 30))
@@ -58,7 +58,7 @@ final class NowNextUITests: XCTestCase {
         let app = XCUIApplication()
         let schedule = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/programming-roman-title.json").path
-        app.launchArguments = ["-kjskin", "grove", "-kjtab", "transmission", "-kjschedulefile", schedule,
+        app.launchArguments = ["-kjskin", "grove", "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", schedule,
                                "-kjnow", "2026-11-04T12:00:00+05:00", "-kj.transmission.lastChannel", "1"]
         kjLaunch(app)
         // The tab plays channel 1 at once (-kj.transmission.lastChannel).
@@ -320,7 +320,7 @@ final class NowNextUITests: XCTestCase {
             .appendingPathComponent("Fixtures/programming-2026-11-24.json").path
         for skin in ["day", "grove", "smut"] {
             let app = XCUIApplication()
-            app.launchArguments = ["-kjskin", skin, "-kjtab", "transmission", "-kjschedulefile", current,
+            app.launchArguments = ["-kjskin", skin, "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", current,
                                    "-kjnow", "2026-11-24T22:10:00+05:00", "-kjtransmissionpicture", "YES", "-kj.transmission.lastChannel", "1"]
             kjLaunch(app)
             // The tab plays channel 1 at once (-kj.transmission.lastChannel).
@@ -352,7 +352,7 @@ final class NowNextUITests: XCTestCase {
         // Channel 1 is off air in the fixture, and the off-air card carries no channel number, so
         // this opens it by hand rather than through open(channel:).
         let app = XCUIApplication()
-        app.launchArguments = ["-kjskin", "day", "-kjtab", "transmission", "-kjschedulefile", schedule,
+        app.launchArguments = ["-kjskin", "day", "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", schedule,
                                "-kjnow", "2026-11-08T12:10:00+05:00", "-kj.transmission.lastChannel", "1"]
         kjLaunch(app)
         // The tab plays channel 1 at once (-kj.transmission.lastChannel).

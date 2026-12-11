@@ -456,7 +456,7 @@ final class PiPWindowUITests: XCTestCase {
             throw XCTSkip("the real window needs an Apple TV: set TEST_RUNNER_KJ_DEVICE_PIP to a channel number")
         }
         let app = XCUIApplication()
-        app.launchArguments = ["-kjskin", "grove", "-kjtab", "transmission"]
+        app.launchArguments = ["-kjskin", "grove", "-kjtab", "transmission", "-kjnowayguide", "YES"]
         kjLaunch(app)
         let first = app.buttons["transmission-channel-1"]
         XCTAssertTrue(first.waitForExistence(timeout: 60), "the channels load")

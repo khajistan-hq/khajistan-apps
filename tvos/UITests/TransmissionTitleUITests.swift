@@ -10,11 +10,14 @@ final class TransmissionTitleUITests: XCTestCase {
             .appendingPathComponent("Fixtures/programming-2026-11-08.json").path
     }
 
-    private func launch(last: Int) -> XCUIApplication {
+    /// `wayGuide`: the guide comes up full screen on the way in and out, as on a real launch. The
+    /// tests about the picture alone start without it.
+    private func launch(last: Int, wayGuide: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         // 0: no last channel, so the first-channel rule decides.
         app.launchArguments = ["-kjskin", "grove", "-kjtab", "transmission", "-kjschedulefile", schedule,
                                "-kjnow", "2026-11-08T12:10:00+05:00", "-kj.transmission.lastChannel", "\(last)"]
+            + (wayGuide ? [] : ["-kjnowayguide", "YES"])
         kjLaunch(app)
         return app
     }
@@ -53,6 +56,38 @@ final class TransmissionTitleUITests: XCTestCase {
         XCTAssertFalse(counts.label.contains("channels"), "no channel count: the rows show the channels: \(counts.label)")
         XCTAssertLessThan(counts.frame.maxY, app.frame.height * 0.4, "the counts sit in the guide's top band")
         kjScreenshot("transmission-guide-counts", app: app)
+    }
+
+    /// The tab opens on the guide, full screen, the channel in its window; Back from the picture
+    /// brings the guide back, and Back from that guide goes to the Receiver (owner, 2026-12-11:
+    /// "when transmission is clicked on apple tv it should show the guide on full screen first,
+    /// same when you exit transmission"). The tab, pressed again, opens on the guide again.
+    func testTheGuideComesUpOnTheWayInAndOut() {
+        let app = launch(last: 5, wayGuide: true)
+        let guide = app.descendants(matching: .any)["transmissionGuide"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 30), "the tab opens on the guide")
+        XCTAssertTrue(app.descendants(matching: .any)["guidePictureWindow"].exists, "the channel plays in the guide's window")
+        kjScreenshot("transmission-guide-on-entry", app: app)
+        // The guide opens on the programme on now, lit; Select on it closes the guide onto the
+        // picture (a channel's own cell would only tune the window).
+        kjPause(1.5)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(guide.waitForNonExistence(timeout: 15), "a channel chosen in the guide opens full screen")
+        kjPause(12)
+        // Back: lets go of the strip if it shows, then the guide comes up again.
+        for _ in 0..<3 where !guide.exists { XCUIRemote.shared.press(.menu); kjPause(1.5) }
+        XCTAssertTrue(guide.exists, "Back from the picture brings the guide up first")
+        kjScreenshot("transmission-guide-on-exit", app: app)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(guide.waitForNonExistence(timeout: 10), "Back from that guide closes the player")
+        XCTAssertTrue(app.descendants(matching: .any)["receiverLiveNow"].waitForExistence(timeout: 15),
+                      "Back lands on the Receiver")
+        let tab = app.buttons["nav-transmission"]
+        for _ in 0..<6 where !kjFocusKey(app).hasPrefix("nav-") { XCUIRemote.shared.press(.up); kjPause(0.5) }
+        for _ in 0..<6 where !tab.hasFocus { XCUIRemote.shared.press(.right); kjPause(0.5) }
+        XCTAssertTrue(tab.hasFocus, "TRANSMISSION is reachable in the top bar: \(kjFocusKey(app))")
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(guide.waitForExistence(timeout: 15), "Select on the tab opens on the guide again")
     }
 
     /// Back from the player goes to the Receiver, not to a page under the player (owner,

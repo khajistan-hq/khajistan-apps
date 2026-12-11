@@ -40,7 +40,7 @@ final class SubtitlesUITests: XCTestCase {
     func testTransmissionSubtitleOverAndUnderTheStrip() {
         for skin in ["day", "smut"] {
             let app = XCUIApplication()
-            app.launchArguments = ["-kjskin", skin, "-kjtab", "transmission", "-kjschedulefile", scheduleFile, "-kjnow", "2026-10-15T14:10:00+05:00", "-kjsubtitlefile", subtitleFile, "-kj.transmission.lastChannel", "1"]
+            app.launchArguments = ["-kjskin", skin, "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", scheduleFile, "-kjnow", "2026-10-15T14:10:00+05:00", "-kjsubtitlefile", subtitleFile, "-kj.transmission.lastChannel", "1"]
             kjLaunch(app)
             // The tab plays the channel at once (-kj.transmission.lastChannel; owner, 2026-11-28).
 

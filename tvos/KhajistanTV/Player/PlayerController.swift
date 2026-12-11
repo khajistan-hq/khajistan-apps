@@ -203,7 +203,13 @@ final class PlayerController {
         holdsSound = false
         // Its frame at the start is already drawn in its layer: no wait for the clock to move.
         landedAt = nil
-        if let tuned { announce(title: tuned.title, subtitle: tuned.subtitle, isLive: tuned.isLive) }
+        if let t = tuned {
+            announce(title: t.title, subtitle: t.subtitle, isLive: t.isLive)
+            // Stamped again here: a retune counts the time since the programme came on, not since
+            // it was cued, or it would land up to `ProgrammeCue.lead` seconds ahead.
+            tuned = Tuned(url: t.url, seekTo: t.seekTo, title: t.title, subtitle: t.subtitle,
+                          isLive: t.isLive, listen: t.listen, live: t.live)
+        }
         startTimeout(generation)
         player.play()
     }
@@ -367,6 +373,8 @@ final class PlayerController {
         player.isMuted = false
         fadeTask?.cancel()
         fadeInPending = false
+        // A cued signal never set the Now Playing card: the card is the programme on screen's.
+        let wasCued = cued
         cued = false
         cueReady = false
         generation += 1
@@ -376,7 +384,7 @@ final class PlayerController {
         player.pause()
         player.replaceCurrentItem(with: nil)
         removeItemObservers()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if !wasCued { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         state = .idle
         signal = nil
     }

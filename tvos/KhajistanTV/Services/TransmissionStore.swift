@@ -107,7 +107,10 @@ final class TransmissionStore {
     /// False while the picture-in-picture window carries the player on screen: a handover then
     /// stays on that player, as before, and nothing is cued.
     @ObservationIgnored var cuesNext = true {
-        didSet { if !cuesNext { dropCue() } }
+        didSet {
+            if !cuesNext { dropCue() }
+            else if case .onAir(let air) = phase, cueWatch == nil { watchForCue(air, generation: generation) }
+        }
     }
     /// A refused signing asked again (Refusal, 2026-11-09): how many times in a row on this
     /// channel, the timer, and when the month was last read again because of one.
@@ -503,6 +506,8 @@ final class TransmissionStore {
         guard let url = await carrier(for: route, generation: gen), gen == generation else { return nil }
         let next = incoming
         cue = nil
+        cueWatch?.cancel()
+        cueWatch = nil
         next.stop()
         next.holdsSound = true
         next.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
@@ -686,7 +691,8 @@ final class TransmissionStore {
               let playURL = next.programme?.play_url, let route = Transmission.route(for: playURL),
               let url = await signQuietly(route), gen == generation, cuesNext else { return }
         let behind = incoming
-        // A stop on an idle player would clear the Now Playing card of the programme on screen.
+        // A channel change may be tuning behind (switchBehind, during the signing above): it wins.
+        guard behind.state == .idle || behind.cued else { return }
         if behind.state != .idle { behind.stop() }
         behind.holdsSound = true
         behind.attach(url: url, seekTo: next.seekTo, title: nowPlayingTitle(next), subtitle: next.show?.name,
@@ -818,6 +824,7 @@ final class TransmissionStore {
         slotWatch = nil
         cueWatch?.cancel()
         cueWatch = nil
+        cue = nil
         refusalWatch?.cancel()
         refusalWatch = nil
         return generation

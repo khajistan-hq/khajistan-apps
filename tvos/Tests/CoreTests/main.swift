@@ -3912,6 +3912,7 @@ func reverenceFollowsTheSitesRule() throws {
     try expect(reverent("Radio 1", native: "قرـآن"), "Arabic with a tatweel stripped")
     try expect(reverent("Radio 1", broadcaster: "تلاوة"), "the broadcaster field counts")
     try expect(reverent("Radio 1", native: "نداء الإسلام"), "Nida al-Islam in Arabic")
+    try expect(reverent("Al-Qur\u{02BE}\u{0101}n Radio"), "a romanised Qur\u{02BE}\u{0101}n with its diacritics")
     // A person's ruling on the record beats the name.
     try expect(reverent("City FM89", reverent: true), "reverent: true")
     try expect(reverent("City FM89", visualiser: false), "visualiser: false")
@@ -4083,6 +4084,14 @@ func beatGateHysteresis() throws {
     // A clock that runs backwards is a new signal.
     tracker.feed([UInt8](repeating: 40, count: 512), at: 100)
     try expectEqual(tracker.groove, 0)
+    // ...also when only advance(to:) saw the seek, before the next spectrum (CodeRabbit, 2026-12-11).
+    var seeked = BeatTracker()
+    var rng2 = SplitMix(state: 11)
+    _ = runTracker(&seeked, seconds: 12, level: { t in exp(-t.truncatingRemainder(dividingBy: 500) / 80) }, rng: &rng2)
+    try expect(seeked.groove > 0.20, "precondition: the drum scored \(seeked.groove)")
+    seeked.advance(to: 2000)
+    seeked.feed([UInt8](repeating: 40, count: 512), at: 2020)
+    try expectEqual(seeked.groove, 0)
 }
 
 func dancerStageEntersDancesAndLeaves() throws {
@@ -4133,6 +4142,15 @@ func dancerStageEntersDancesAndLeaves() throws {
     try expect(frames < 60 * 30, "the exit never reached blank")
     try expect(frames > 60, "the exit plays out (\(frames) frames)")
     try expect(!stage.leave(now: now), "nothing is owed when he is off")
+
+    // Half a second of ambiguous beat, then one strong frame: the quarter second runs from the
+    // strong frame, not from the first ambiguous one (CodeRabbit, 2026-12-11).
+    stage.reset()
+    _ = run(500, grooving: true)
+    _ = run(20, grooving: true, beat: 0.6, groove: 0.45)
+    try expectEqual(stage.name, .off)
+    _ = run(300, grooving: true, beat: 0.6, groove: 0.45)
+    try expectEqual(stage.name, .enter)
 }
 
 func dancerMovesFollowTheSite() throws {
@@ -4393,6 +4411,7 @@ func vodVariantsMatchTheSite() throws {
     try expectEqual(Films.variant("rent", 6), "50071506125014")
     try expectEqual(Films.variant("rent", 6.5), nil)
     try expectEqual(Films.variant("buy", nil), nil)
+    try expectEqual(Films.variant("rent", 1e20), nil)   // a price no Int holds is no SKU, not a trap
 }
 
 func vodAccessLine() throws {
@@ -4478,6 +4497,7 @@ func vttSkipsMalformedCues() throws {
         try expect(WebVTT.timestamp(bad) == nil, bad)
     }
     try expectEqual(WebVTT.timestamp("123:04:05.006"), 123 * 3600 + 245.006)
+    try expect(WebVTT.timestamp("3000000000000000:00:00.000") != nil, "a huge hours field parses, no trap")
 }
 
 func vttTextAtTime() throws {
@@ -4700,6 +4720,7 @@ func liveCaptionServerAnswers() throws {
     try expectEqual(CaptionRules.label(on: false, balance: 61), "Captions \u{00B7} 2 min left")
     try expectEqual(CaptionRules.label(on: true, balance: 0), "Captions \u{00B7} English \u{00B7} 0 min left")
     try expectEqual(CaptionRules.label(on: true, balance: .infinity), "Captions \u{00B7} English")
+    try expectEqual(CaptionRules.label(on: true, balance: 60, reserved: 1e30), "Captions \u{00B7} English")
 
     let allowed = try decode(CaptionReply.self, #"{"allowed":true,"billing_mode":"enforced","session_id":"s-1","lease_expires_at":"2026-10-05T12:01:30.000Z","unlimited":false,"remaining_seconds":540,"heartbeat_seconds":30}"#)
     let now = try require(CaptionRules.isoDate("2026-10-05T12:00:00Z"))
@@ -5766,6 +5787,11 @@ func articleHTMLRules() throws {
     } else { try expect(false, "second block is a paragraph") }
     if case .image(_, let alt) = blocks[2] { try expectEqual(alt, "A \"scan\"") } else { try expect(false, "third block is the image") }
     try expectEqual(ArticleHTML.decodeEntities("&amp;lt; &#1606; &#x645;"), "&lt; \u{0646} \u{0645}", "an escaped entity stays escaped")
+    try expectEqual(ArticleHTML.decodeEntities("caf&eacute; &#12a;"), "caf\u{00E9} &#12a;", "a known entity decodes, an unreadable one stays as written")
+    try expectEqual(ArticleHTML.attribute("alt", in: #"data-alt="x" alt="Women's rights""#), "Women's rights", "an apostrophe in a quoted value; data-alt is not alt")
+    try expectEqual(ArticleHTML.attribute("href", in: "href=https://x"), "https://x", "an unquoted value")
+    try expectEqual(ArticleHTML.text("a<br>\nb"), "a\nb", "a source line break beside <br> is not a second break")
+    _ = ArticleHTML.inline(#"<a href="x" </a>"#)   // a tag with no closing bracket of its own must not trap
     // A link around a picture leaves no tag text behind (refute pass, 2026-10-27).
     let linked = ArticleHTML.blocks(#"<p><a href="https://cdn.shopify.com/x"><img src="https://cdn.shopify.com/y.jpg"></a></p><p>After.</p>"#)
     try expectEqual(linked, [.image(URL(string: "https://cdn.shopify.com/y.jpg")!, alt: nil), .paragraph(AttributedString("After."))])

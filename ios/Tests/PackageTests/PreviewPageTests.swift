@@ -8,6 +8,11 @@ final class PreviewPageTests: XCTestCase {
                        "https://khajistan-archive.pages.dev/madrassa?q=a%2Fb#reference")
     }
 
+    func testDirectoryIndexGoesToItsFolder() {
+        XCTAssertEqual(KJURL.canonicalSitePage(URL(string: "https://khajistan-archive.pages.dev/about/index.html")!).absoluteString,
+                       "https://khajistan-archive.pages.dev/about/")
+    }
+
     func testDataFilesAndOtherOriginsAreUnchanged() {
         for text in ["https://khajistan-archive.pages.dev/data/lughat.json",
                      "https://example.com/madrassa.html", "http://khajistan-archive.pages.dev/madrassa.html",

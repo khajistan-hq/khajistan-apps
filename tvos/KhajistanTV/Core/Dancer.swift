@@ -98,6 +98,7 @@ struct DancerStage {
     private(set) var side = 1.0
     private(set) var cast = "base"
     private var wantSince: Double?
+    private var strongSince: Double?
     private var lostSince: Double?
     private var smokeAt: Double?
     private var lastEnter: String?, lastLeave: String?, lastBreak: String?
@@ -114,7 +115,7 @@ struct DancerStage {
     /// A new signal: the stage starts empty (the last pieces are remembered, so the next one differs).
     mutating func reset() {
         name = .off; kind = nil; t0 = 0; dur = 0; side = 1; cast = "base"
-        wantSince = nil; lostSince = nil; smokeAt = nil
+        wantSince = nil; strongSince = nil; lostSince = nil; smokeAt = nil
         move = 0; lastBar = 0; held = false
     }
 
@@ -129,11 +130,17 @@ struct DancerStage {
             wantSince = nil
             if lostSince == nil { lostSince = now }
         }
+        // How long the rhythm has been strong, apart from how long it has been wanted: ambiguous
+        // sound that turns strong must hold the short wait from there (CodeRabbit, 2026-12-11).
+        if wantSince != nil && beat >= 0.55 && groove >= 0.40 {
+            if strongSince == nil { strongSince = now }
+        } else {
+            strongSince = nil
+        }
         if name == .off {
             // The analysis window remains the evidence gate. A strong, sustained rhythm enters
             // promptly; ambiguous sound keeps the full second that stops short speech peaks.
-            let hold: Double = beat >= 0.55 && groove >= 0.40 ? 250 : 1000
-            guard let since = wantSince, now - since >= hold else { return .blank }
+            guard let since = wantSince, now - since >= 1000 || strongSince.map({ now - $0 >= 250 }) == true else { return .blank }
             begin(.enter, now: now)
         } else if name != .leave, let lost = lostSince, now - lost > 5000 {
             // The music stopped: he goes. Five seconds, because a real song has lulls.

@@ -32,7 +32,9 @@ enum KJURL {
               url.port == nil || url.port == 443, url.user == nil, url.password == nil,
               var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.percentEncodedPath.hasSuffix(".html") else { return url }
-        parts.percentEncodedPath = String(parts.percentEncodedPath.dropLast(5))
+        // A directory index is served at its folder: /about/index.html -> /about/ (CodeRabbit, 2026-12-11).
+        let path = parts.percentEncodedPath
+        parts.percentEncodedPath = path.hasSuffix("/index.html") ? String(path.dropLast(10)) : String(path.dropLast(5))
         return parts.url ?? url
     }
 

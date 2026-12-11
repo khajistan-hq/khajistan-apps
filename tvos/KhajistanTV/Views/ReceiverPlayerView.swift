@@ -117,6 +117,9 @@ struct ReceiverPlayerView: View {
         // the full-screen cover, which is a hosting controller of its own.
         let palette = Palette(model.skin)
         ZStack {
+            // An opaque ground under everything, as Transmission's player has: while the guide fades
+            // in over the shrinking picture, the region page under this cover showed through it.
+            palette.ground.ignoresSafeArea().zIndex(-2)
             // The guide lies under the picture and fills the screen; the picture shrinks to the
             // guide's window and uncovers it, as on Transmission (owner, 2026-11-28).
             if let guideRow {
@@ -124,6 +127,10 @@ struct ReceiverPlayerView: View {
                               medium: (destination ?? current).mediaType, title: guideTitle,
                               turns: guideRegions.count > 1, loading: guideLoading)
                     .transition(.opacity)
+                    // Held above the ground and under everything else: a view leaving a ZStack loses
+                    // its place without an explicit zIndex, so the closing guide dropped under the
+                    // ground at once instead of fading while the picture grew back over it.
+                    .zIndex(-1)
             }
             // What the channel shows (its black, both players, the radio's stage) is one layer laid
             // out at the screen's size; with the guide open only its transform changes, onto the
@@ -655,18 +662,27 @@ struct ReceiverPlayerView: View {
         let target = regions[((from + delta) % regions.count + regions.count) % regions.count]
         let medium = (destination ?? current).mediaType
         guideRegion = target.id
+        guideLoad?.cancel()
+        prefetchGuide(around: target.id)
+        // A region already read turns in the same frame: no Loading between two full lists.
+        if let held = model.receiver.heldChannels(regionId: target.id, cameras: medium == "camera") {
+            return showGuideList(held.filter { $0.mediaType == medium })
+        }
         guideList = []
         guideRow = 0
         guideLoading = true
-        guideLoad?.cancel()
         guideLoad = Task {
             let channels = (try? await model.receiver.channels(regionId: target.id, cameras: medium == "camera")) ?? []
             guard !Task.isCancelled, guideRow != nil, guideRegion == target.id else { return }
-            guideList = channels.filter { $0.mediaType == medium }
-            guideRow = guideList.firstIndex { $0.id == (destination ?? current).id } ?? 0
-            guideLoading = false
+            showGuideList(channels.filter { $0.mediaType == medium })
         }
-        prefetchGuide(around: target.id)
+    }
+
+    /// A region's rows on screen, lit on the channel playing when the region carries it.
+    private func showGuideList(_ channels: [Channel]) {
+        guideList = channels
+        guideRow = channels.firstIndex { $0.id == (destination ?? current).id } ?? 0
+        guideLoading = false
     }
 
     private func cancelPrefetches() {

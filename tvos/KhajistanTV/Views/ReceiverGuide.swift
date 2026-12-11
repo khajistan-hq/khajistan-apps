@@ -373,7 +373,7 @@ private struct ChannelCell: View {
     var body: some View {
         let look = plate ? palette.litAmongBands : palette.onBandPlate
         HStack(spacing: 16) {
-            Text("\(number)").kjKicker().monospacedDigit().frame(width: 44, alignment: .trailing)
+            GuideNumber(number: number).frame(width: 44, alignment: .trailing)
             MediumMark(medium: soundOnly ? "radio" : "tv", size: 40)
             // The name whole at the largest size that fits, on up to two lines, beside LIVE too:
             // "National Iranian Radio and Television" (Fable, round 9). Only when no size fits is it
@@ -499,7 +499,7 @@ private struct ReceiverGuideRow: View {
         let where_ = channel.placeAndTime(at: now)
         HStack(spacing: 0) {
             HStack(spacing: 16) {
-                Text("\(number)").kjKicker().monospacedDigit().frame(width: 52, alignment: .trailing)
+                GuideNumber(number: number).frame(width: 52, alignment: .trailing)
                 MediumMark(medium: channel.mediaType, size: 40)
                 Text(channel.name).kjName(26).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 8)
@@ -588,7 +588,7 @@ struct GuideRow: View {
     var body: some View {
         let look = lit ? palette.onFocusPlate : palette
         HStack(spacing: 22) {
-            Text("\(number)").kjKicker().monospacedDigit().frame(width: 60, alignment: .trailing)
+            GuideNumber(number: number).frame(width: 60, alignment: .trailing)
             MediumMark(medium: medium)
             VStack(alignment: .leading, spacing: 4) {
                 Text(name).kjName(30).lineLimit(1)
@@ -609,6 +609,20 @@ struct GuideRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("guide-\(id)")
         .accessibilityAddTraits(lit ? .isSelected : [])
+    }
+}
+
+/// A row's channel number: the kicker's face and colour without its letter spacing, which spread
+/// "10" across the cell as "1 0".
+struct GuideNumber: View {
+    let number: Int
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Text("\(number)")
+            .font(.system(size: KJType.kicker, weight: .black))
+            .monospacedDigit()
+            .foregroundStyle(palette.accent)
     }
 }
 

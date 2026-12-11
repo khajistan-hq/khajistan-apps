@@ -7446,6 +7446,13 @@ func liveChannelsShowTheirLocalTime() throws {
     try expectEqual(try channel("Iran").placeAndTime(at: noon), "Iran \u{00B7} 15:30 local time")
     // Every zone named in the table is one the system knows.
     for (country, id) in LocalTime.zones { try expect(TimeZone(identifier: id) != nil, "\(country): \(id)") }
+    // One kept formatter per zone (the guide reads a time per row per press), and kept per zone:
+    // Tehran read after Karachi still reads Tehran's time.
+    let tehran = try require(TimeZone(identifier: "Asia/Tehran"))
+    try expect(LocalTime.formatter(tehran) === LocalTime.formatter(tehran), "the formatter is kept")
+    try expect(LocalTime.formatter(tehran) !== LocalTime.formatter(try require(TimeZone(identifier: "Asia/Karachi"))))
+    try expectEqual(LocalTime.label(for: try channel("Pakistan"), at: noon), "17:00 local time")
+    try expectEqual(LocalTime.label(for: try channel("Iran"), at: noon), "15:30 local time")
 }
 
 func pnvShuffleWalkWrapsOnce() throws {

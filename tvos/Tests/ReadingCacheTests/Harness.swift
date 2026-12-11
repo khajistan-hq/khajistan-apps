@@ -333,6 +333,7 @@ enum SupabaseRoute {
         let asked = URLSession.requests.count
         let early = Task { await store.page(issue, stored: 8) }
         for _ in 0..<50 where auth.waiting.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        check(!auth.waiting.isEmpty, "the page request reaches the suspended token read")
         auth.changeAccount()
         auth.holdTokens = false
         auth.releaseTokens()

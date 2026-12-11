@@ -95,8 +95,12 @@ final class KhajistanTVUITests: XCTestCase {
         // schedule that loads plays a channel at once (owner, 2026-11-28): that is the outcome too.
         let state = app.staticTexts["transmissionState"]
         let channel = app.descendants(matching: .any)["transmissionChannel"]
-        wait(upTo: 60) { channel.exists || (state.exists && (state.value as? String) != "Loading") }
-        XCTAssertTrue(channel.exists || (state.exists && (state.value as? String) != "Loading"),
+        func pastLoading() -> Bool {
+            guard state.exists, let value = state.value as? String else { return false }
+            return !value.isEmpty && value != "Loading"
+        }
+        wait(upTo: 60) { channel.exists || pastLoading() }
+        XCTAssertTrue(channel.exists || pastLoading(),
                       "Khajistan TV must play or show a state past Loading")
         let outcome = channel.exists ? "playing" : ((state.value as? String) ?? "unknown")
         screenshot("04-khajistan-tv-\(outcome)", app: app)

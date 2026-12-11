@@ -6969,8 +6969,8 @@ func visualizerNoArrangementShutsAPieceOut() throws {
                             if how == .shown { lastShown[i] = k }
                             for j in 0..<count {
                                 // Every piece, failing or not, keeps being tried: a file or a link can come back.
-                                // k - lastTry[j] - 1 is the number of tries the others had since this piece's last one.
-                                try expect(k - lastTry[j] - 1 <= wait, "\(name()): the others had \(k - lastTry[j] - 1) tries since \(ids[j]) was last tried (limit \(wait))")
+                                // k - lastTry[j] is the number of draws, this one included, since this piece's last try (0 for the piece just drawn).
+                                try expect(k - lastTry[j] <= wait, "\(name()): the others had \(k - lastTry[j]) tries since \(ids[j]) was last tried (limit \(wait))")
                                 // (a) A piece that works is shown.
                                 if eventually[j] {
                                     try expect(k - lastShown[j] <= gap, "\(name()): \(ids[j]) works and was not shown for \(k - lastShown[j]) tries (limit \(gap))")
@@ -7562,6 +7562,7 @@ func pnvNextLapNeverRepeatsAtTheSeam() throws {
         let lap = PnvReel.nextLap(rows, after: "a")
         try expect(lap.first?.id != "a", "a lap never opens on the object just shown")
         try expectEqual(Set(lap.map(\.id)), ["a", "b", "c"], "a lap holds every object once")
+        try expectEqual(lap.count, rows.count, "a lap holds no object twice")
     }
     // One object: nothing else to show, so it repeats (negative case of the swap).
     try expectEqual(PnvReel.nextLap([row("a")], after: "a").map(\.id), ["a"])

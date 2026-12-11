@@ -1766,6 +1766,27 @@ func realUpcomingAgreesWithOnAir() throws {
     print("      \(checked) instants across \(key)")
 }
 
+/// state-tv 09:59 on 16 November 2026, cut down: the strip closes on a 5 s ident and a 1 s ident.
+/// The player hands X over to Y half a second after Y's start on the clock, at the whole second.
+/// following() said Up next was the next strip's N, because Y started from its head then "ends"
+/// at the strip's end; the clock, and the roster walk that plays next, say Z.
+func followingAskedLateKeepsTheLastShortIdentInUpNext() throws {
+    let json = #"{"_meta":{"channels":[{"id":"state-tv","number":5,"name":"Channel 5"}]},"shows":{"brk":{"slug":"brk","name":"The Break"},"ptv":{"slug":"ptv","name":"PTV"}},"programme_order":["X","Y","Z","N"],"programmes":{"X":{"id":"X","title":"t","display_title":"Ident X","seconds":7},"Y":{"id":"Y","title":"t","display_title":"Ident Y","seconds":5},"Z":{"id":"Z","title":"t","display_title":"Ident Z","seconds":1},"N":{"id":"N","title":"t","display_title":"Parosi","seconds":600}},"days":[{"date":"2026-11-01","channels":{"state-tv":[{"start":"00:01","start_minute":1,"minutes":1,"start_second":100.5,"seconds":13,"show":"brk","programmes":[0,1,2]},{"start":"00:01","start_minute":1,"minutes":10,"start_second":113.5,"seconds":600,"show":"ptv","programmes":[3]}]}}]}"#
+    let p = try decode(Programming.self, json)
+    let x = try require(StationClock.onAir(p, channel: 5, at: pkt(2026, 11, 1, 0, 1, 42)))
+    try expectEqual(x.programmeId, "X")
+    let at = pkt(2026, 11, 1, 0, 1, 48)                     // second 108; Y starts at 107.5
+    let handed = try require(StationClock.following(x, in: p, at: at))
+    let fresh = try require(StationClock.onAir(p, channel: 5, at: at))
+    try expectEqual([handed.programmeId, handed.nextProgrammeId], ["Y", "Z"])
+    try expectEqual(handed.nextInSlot, true)
+    try expectEqual([handed.nextProgrammeId, handed.nextName], [fresh.nextProgrammeId, fresh.nextName])
+    try expectClose(handed.into, 0, tolerance: 1e-9)        // the file still plays from its head
+    // Negative: handed Z, the strip's last, Up next is the next strip.
+    let z = try require(StationClock.following(handed, in: p, at: pkt(2026, 11, 1, 0, 1, 53)))
+    try expectEqual([z.programmeId, z.nextProgrammeId], ["Z", "N"])
+}
+
 /// At every handover inside a strip of the real November file, the programme following() hands
 /// over to says what a fresh onAir says at that second: the same programme, and the same Up next.
 /// The last programme of a full roster named the strip's own opener from onAir and the next
@@ -7155,6 +7176,7 @@ let tests: [(String, () throws -> Void)] = [
     ("upcoming() walks on from prev_day on the 1st", upcomingWalksOnFromPrevDay),
     ("secondsLeft() counts down to the slot end", secondsLeftCountsDownToTheSlotEnd),
     ("Real schedule: upcoming() agrees with onAir", realUpcomingAgreesWithOnAir),
+    ("following() asked late keeps the last short ident in Up next", followingAskedLateKeepsTheLastShortIdentInUpNext),
     ("Real schedule: following() agrees with onAir at every handover", realFollowingAgreesWithOnAirAtEveryHandover),
     ("StationClock matches the site's JS (differential)", stationClockMatchesTheJS),
     ("StationClock matches the site's JS past midnight (seconds, prev_day)", stationClockMatchesTheJSPastMidnight),

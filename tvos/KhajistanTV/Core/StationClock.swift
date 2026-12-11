@@ -475,6 +475,12 @@ enum StationClock {
         let nextIndex = (((current.rosterIndex + 1) % count) + count) % count
         guard let id = programmeId(p, index: slot.programmes[nextIndex]) else { return nil }
         let programme = p.programmes[id]
+        // Up next is read from where the clock starts this entry, not from the second the player
+        // asked. Asked half a second late, a 5 s ident "ended" past the 1 s ident closing its strip,
+        // and Up next named the next strip while the roster still played the 1 s ident (state-tv
+        // 09:59, 16 November 2026). The file itself still starts from its head.
+        let position = positionInSlot(p, slot: slot, second: Int(at))
+        let scheduled = position.index == nextIndex ? at - position.into : at
         return withNextProgramme(OnAir(
             channelId: current.channelId,
             date: current.date,
@@ -489,7 +495,7 @@ enum StationClock {
             endLabel: current.endLabel,
             nextShow: nil,                  // read again from the clock by withNextProgramme
             nextStart: nil
-        ), in: p, slotSecond: at, iso: now.iso, second: Double(now.seconds))
+        ), in: p, slotSecond: scheduled, iso: now.iso, second: Double(now.seconds))
     }
 
     /// The programme after the one on air, the website's rule (kj-station-clock.js onAir):

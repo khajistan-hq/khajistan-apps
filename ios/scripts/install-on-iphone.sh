@@ -6,12 +6,12 @@
 #   1. Xcode 26 or newer, opened once with its licence accepted.
 #   2. An Apple ID under Xcode > Settings > Accounts. A free account signs the app for 7 days;
 #      an Apple Developer Program team signs it for a year.
-#   3. The Apple TV paired with this Mac: on the TV, Settings > Remotes and Devices > Remote App
-#      and Devices; on the Mac, Xcode > Window > Devices and Simulators > Pair, and type the code
-#      the TV shows. Both on the same network.
+#   3. The iPhone or iPad connected to this Mac, unlocked and trusting it, with Developer Mode on
+#      (Settings > Privacy & Security > Developer Mode), and listed under Xcode > Window >
+#      Devices and Simulators.
 #
-# Usage: sh tvos/scripts/install-on-apple-tv.sh            (first paired Apple TV, first team)
-#        KJ_TEAM=ABCDE12345 KJ_DEVICE=<udid> sh tvos/scripts/install-on-apple-tv.sh
+# Usage: sh ios/scripts/install-on-iphone.sh               (first paired iPhone or iPad, first team)
+#        KJ_TEAM=ABCDE12345 KJ_DEVICE=<udid> sh ios/scripts/install-on-iphone.sh
 set -eu
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 [ -d "$DEVELOPER_DIR" ] || { echo "Xcode not found at $DEVELOPER_DIR" >&2; exit 1; }

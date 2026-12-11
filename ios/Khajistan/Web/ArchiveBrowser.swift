@@ -25,6 +25,8 @@ final class ArchiveBrowser: NSObject {
     /// Downloads refused at their destination: their failure keeps the refusal's message.
     private var refusedDownloads = Set<ObjectIdentifier>()
     private var requestedURL: URL?
+    /// The last load() stopped before WebKit was given its page, so the page on screen is not it.
+    private var loadNeverStarted = false
     private let previewPassword: () -> String?
     private let previewQueue = PreviewNavigationQueue()
     private var skinScript: String?
@@ -75,6 +77,9 @@ final class ArchiveBrowser: NSObject {
     func load(_ url: URL) {
         requestedURL = url
         error = nil
+        loadNeverStarted = false
+        // An earlier navigation that commits while this one waits would reveal the old page.
+        webView.stopLoading()
         if webView.url != url { isStale = true }
         let password = previewPassword()
         previewQueue.replace { [weak self] isCurrent in
@@ -89,6 +94,7 @@ final class ArchiveBrowser: NSObject {
                     guard let response = response as? HTTPURLResponse, response.statusCode == 303,
                           let responseURL = response.url, responseURL == request.url else {
                         self.error = "Preview access could not be opened. Try again."
+                        self.loadNeverStarted = true
                         return
                     }
                     let headers = response.allHeaderFields.reduce(into: [String: String]()) { result, entry in
@@ -103,6 +109,7 @@ final class ArchiveBrowser: NSObject {
                 } catch {
                     guard isCurrent() else { return }
                     self.error = "Preview access could not be opened. Try again."
+                    self.loadNeverStarted = true
                     return
                 }
             }
@@ -157,7 +164,7 @@ final class ArchiveBrowser: NSObject {
     }
     @objc func refresh() {
         error = nil
-        if webView.url != nil { webView.reload() }
+        if webView.url != nil, !loadNeverStarted { webView.reload() }
         else if let requestedURL { load(requestedURL) }
     }
     private func sync() {

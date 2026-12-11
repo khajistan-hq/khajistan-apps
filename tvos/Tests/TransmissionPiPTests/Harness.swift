@@ -44,6 +44,8 @@ final class Watch {
     var offAirWatch: Watch? = Watch()
     var slotWatch: Watch? = Watch()
     var refusalWatch: Watch? = Watch()
+    var cueWatch: Watch? = Watch()
+    var cue: Int? = 1
     var channelNumber = 5
     func channelName(_ number: Int) -> String { "Channel \(number)" }
     var rejoined = 0
@@ -62,6 +64,7 @@ enum StationClock {
     struct Air { let programme: Programme? = Programme() }
     static func onAir(_ p: Int, channel: Int, at: Date) -> Air? { Air() }
 }
+typealias PlayRoute = Transmission.Route
 enum Transmission {
     enum Route { case direct(URL), signed }
     static func route(for value: String) -> Route? { .signed }
@@ -234,6 +237,7 @@ let revokedCleanly = revoked.model.transmissionPiP == nil && revoked.pip.stopped
     && revoked.store.playerB.state == .idle && revoked.store.phase == .idle
     && watches.allSatisfy { $0.cancelled }
     && revoked.store.offAirWatch == nil && revoked.store.slotWatch == nil && revoked.store.refusalWatch == nil
+    && revoked.store.cueWatch == nil && revoked.store.cue == nil
 print("\(revokedCleanly ? "PASS" : "FAIL") access revokes PiP, both players, cached carrier, tune generation and retry tasks")
 if !revokedCleanly { failures += 1 }
 // A late callback after revocation cannot reattach even if a new tune plays on the same controller.

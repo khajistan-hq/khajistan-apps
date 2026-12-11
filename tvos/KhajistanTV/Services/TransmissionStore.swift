@@ -669,37 +669,6 @@ final class TransmissionStore {
         return url
     }
 
-    /// Once the file on screen has `ProgrammeCue.lead` seconds left, cues the slot's next
-    /// programme on the player behind. A tune, a handover or a stop ends the watch.
-    private func watchForCue(_ air: OnAir, generation gen: Int) {
-        cueWatch?.cancel()
-        guard cuesNext, ProgrammeCue.cues(air), let p = programming else { return }
-        cueWatch = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, !Task.isCancelled, gen == self.generation else { return }
-                guard self.player.state == .playing, let item = self.player.player.currentItem,
-                      ProgrammeCue.due(duration: item.duration.seconds, at: item.currentTime().seconds) else { continue }
-                await self.cueNext(after: air, in: p, generation: gen)
-                return
-            }
-        }
-    }
-
-    private func cueNext(after air: OnAir, in p: Programming, generation gen: Int) async {
-        guard let next = StationClock.following(air, in: p, at: Self.now()), next.slot == air.slot,
-              let playURL = next.programme?.play_url, let route = Transmission.route(for: playURL),
-              let url = await signQuietly(route), gen == generation, cuesNext else { return }
-        let behind = incoming
-        // A channel change may be tuning behind (switchBehind, during the signing above): it wins.
-        guard behind.state == .idle || behind.cued else { return }
-        if behind.state != .idle { behind.stop() }
-        behind.holdsSound = true
-        behind.attach(url: url, seekTo: next.seekTo, title: nowPlayingTitle(next), subtitle: next.show?.name,
-                      listen: Self.dancerMayListen(next, channel: channelNumber), cue: true)
-        cue = (next, gen)
-    }
-
     /// The file ended: the next programme of the same channel starts at its own beginning,
     /// as it does on air. With nothing following, the channel is off air until it returns.
     func handover() async {
@@ -736,6 +705,37 @@ final class TransmissionStore {
             if held != nil, incoming.state != .idle { incoming.stop() }
             goOffAir(p, channelId: current.channelId, at: now, generation: gen)
         }
+    }
+
+    /// Once the file on screen has `ProgrammeCue.lead` seconds left, cues the slot's next
+    /// programme on the player behind. A tune, a handover or a stop ends the watch.
+    private func watchForCue(_ air: OnAir, generation gen: Int) {
+        cueWatch?.cancel()
+        guard cuesNext, ProgrammeCue.cues(air), let p = programming else { return }
+        cueWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled, gen == self.generation else { return }
+                guard self.player.state == .playing, let item = self.player.player.currentItem,
+                      ProgrammeCue.due(duration: item.duration.seconds, at: item.currentTime().seconds) else { continue }
+                await self.cueNext(after: air, in: p, generation: gen)
+                return
+            }
+        }
+    }
+
+    private func cueNext(after air: OnAir, in p: Programming, generation gen: Int) async {
+        guard let next = StationClock.following(air, in: p, at: Self.now()), next.slot == air.slot,
+              let playURL = next.programme?.play_url, let route = Transmission.route(for: playURL),
+              let url = await signQuietly(route), gen == generation, cuesNext else { return }
+        let behind = incoming
+        // A channel change may be tuning behind (switchBehind, during the signing above): it wins.
+        guard behind.state == .idle || behind.cued else { return }
+        if behind.state != .idle { behind.stop() }
+        behind.holdsSound = true
+        behind.attach(url: url, seekTo: next.seekTo, title: nowPlayingTitle(next), subtitle: next.show?.name,
+                      listen: Self.dancerMayListen(next, channel: channelNumber), cue: true)
+        cue = (next, gen)
     }
 
     /// Ends a cue and the watch for one. The player behind stops only if it holds the cue: a

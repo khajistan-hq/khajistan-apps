@@ -119,6 +119,9 @@ struct ReceiverPlayerView: View {
         // the full-screen cover, which is a hosting controller of its own.
         let palette = Palette(model.skin)
         ZStack {
+            // An opaque ground under everything, as Transmission's player has: while the guide fades
+            // in over the shrinking picture, the region page under this cover showed through it.
+            palette.ground.ignoresSafeArea().zIndex(-2)
             // The guide lies under the picture and fills the screen; the picture shrinks to the
             // guide's window and uncovers it, as on Transmission (owner, 2026-11-28).
             if let guideRow {
@@ -126,6 +129,10 @@ struct ReceiverPlayerView: View {
                               medium: (destination ?? current).mediaType, title: guideTitle,
                               turns: guideRegions.count > 1, loading: guideLoading, failed: guideFailed)
                     .transition(.opacity)
+                    // Held above the ground and under everything else: a view leaving a ZStack loses
+                    // its place without an explicit zIndex, so the closing guide dropped under the
+                    // ground at once instead of fading while the picture grew back over it.
+                    .zIndex(-1)
             }
             // What the channel shows (its black, both players, the radio's stage) is one layer laid
             // out at the screen's size; with the guide open only its transform changes, onto the
@@ -660,22 +667,65 @@ struct ReceiverPlayerView: View {
         let target = regions[((from + delta) % regions.count + regions.count) % regions.count]
         let medium = (destination ?? current).mediaType
         guideRegion = target.id
-        guideList = []
-        guideRow = 0
-        guideLoading = true
         guideFailed = false
+        // A region already read turns in the same frame: no Loading between two full lists.
+        let held = model.receiver.heldChannels(regionId: target.id, cameras: medium == "camera")?.filter { $0.mediaType == medium }
+        if let held {
+            showGuideList(held)
+        } else {
+            guideList = []
+            guideRow = 0
+            guideLoading = true
+        }
+        readGuideRegion(target.id, medium: medium, held: held?.map(\.id))
+        prefetchGuide(around: target.id)
+    }
+
+    /// Reads a region the guide has turned to, and settles the rows by GuideTurn: the held list
+    /// was filtered by controls that may be stale, so the read replaces it where it differs,
+    /// keeping the lit channel lit; a failed read leaves it; a read the store refused (the dial
+    /// changed meanwhile) reads once more behind Loading.
+    private func readGuideRegion(_ id: String, medium: String, held: [String]?, retried: Bool = false) {
         guideLoad?.cancel()
         guideLoad = Task {
-            let fetched = try? await model.receiver.channels(regionId: target.id, cameras: medium == "camera")
-            guard !Task.isCancelled, guideRow != nil, guideRegion == target.id else { return }
-            // A failed fetch is not an empty region (2026-12-11): the guide says so, and Select asks again.
-            guideFailed = fetched == nil
-            let channels = fetched ?? []
-            guideList = channels.filter { $0.mediaType == medium }
-            guideRow = guideList.firstIndex { $0.id == (destination ?? current).id } ?? 0
-            guideLoading = false
+            var channels: [Channel] = []
+            let read: GuideTurn.Read
+            do {
+                channels = try await model.receiver.channels(regionId: id, cameras: medium == "camera").filter { $0.mediaType == medium }
+                read = .channels(channels.map(\.id))
+            } catch is CancellationError {
+                read = .refused
+            } catch {
+                read = .failed
+            }
+            guard !Task.isCancelled, guideRegion == id else { return }
+            guard guideRow != nil else {
+                // Picked from these rows while the read was out: the stepping list it copied takes
+                // the read's answer too.
+                if surfChoice == nil, GuideTurn.steppingList(list.map(\.id), held: held, read: read) != nil { list = channels }
+                return
+            }
+            // A failed read with no list on screen is not an empty region (2026-12-11): the guide
+            // says the channels did not load, and Select asks again.
+            if case .failed = read, held == nil { guideFailed = true } else { guideFailed = false }
+            switch GuideTurn.outcome(held: held, read: read, retried: retried) {
+            case .leave: break
+            case .show: showGuideList(channels, lit: guideRow.flatMap { guideList.indices.contains($0) ? guideList[$0].id : nil })
+            case .readAgain:
+                guideList = []
+                guideRow = 0
+                guideLoading = true
+                readGuideRegion(id, medium: medium, held: nil, retried: true)
+            }
         }
-        prefetchGuide(around: target.id)
+    }
+
+    /// A region's rows on screen, lit on `lit` while it is still listed, else on the channel
+    /// playing when the region carries it.
+    private func showGuideList(_ channels: [Channel], lit: String? = nil) {
+        guideList = channels
+        guideRow = GuideTurn.litIndex(in: channels.map(\.id), lit: lit, playing: (destination ?? current).id)
+        guideLoading = false
     }
 
     private func cancelPrefetches() {
@@ -923,8 +973,8 @@ struct ReceiverPlayerView: View {
             return
         }
         let from = destination ?? current
-        guard list.count > 1, let position = list.firstIndex(where: { $0.id == from.id }) else { return }
-        let target = list[(position + delta + list.count) % list.count]
+        guard let index = GuideTurn.stepIndex(in: list.map(\.id), from: from.id, delta: delta) else { return }
+        let target = list[index]
         destination = target
         changeTask?.cancel()
         changeTask = Task { await change(to: target) }

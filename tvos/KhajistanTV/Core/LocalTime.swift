@@ -81,11 +81,21 @@ enum LocalTime {
     /// "21:42 local time", or nil.
     static func label(for channel: Channel, at date: Date = Date()) -> String? {
         guard let zone = zone(for: channel) else { return nil }
+        return "\(formatter(zone).string(from: date)) local time"
+    }
+
+    /// One formatter per zone, kept: the guide reads a time for every row it draws on every press,
+    /// and a new DateFormatter each time held the Apple TV HD's main thread as the rows began to slide.
+    private static let formatters = NSCache<NSString, DateFormatter>()
+
+    static func formatter(_ zone: TimeZone) -> DateFormatter {
+        if let held = formatters.object(forKey: zone.identifier as NSString) { return held }
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = zone
         format.dateFormat = "HH:mm"
-        return "\(format.string(from: date)) local time"
+        formatters.setObject(format, forKey: zone.identifier as NSString)
+        return format
     }
 }
 

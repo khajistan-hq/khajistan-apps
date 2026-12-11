@@ -317,6 +317,28 @@ final class ReceiverStore {
     /// Region downloads under way, by shard key, so a second ask waits on the first.
     @ObservationIgnored private var inFlight: [String: Task<[Channel], Error>] = [:]
 
+    /// The region's list as held, when it can be shown without waiting: the dial is read for this
+    /// password and the region is held, or has no file at all (`[]`, as `channels` answers). The
+    /// guide turns to it in the same frame; `await channels` always yields first, and the rows
+    /// blinked to Loading. Filtered by the controls held, which may be older than `staleAfter`:
+    /// the caller still awaits `channels`, which reads them again, and shows any difference.
+    func heldChannels(regionId: String, cameras: Bool) -> [Channel]? {
+        guard let index, previewPassword() == dialPassword else { return nil }
+        if (cameras ? index.cameraURL(regionId: regionId) : index.shardURL(regionId: regionId)) == nil { return [] }
+        guard let raw = shards[cameras ? regionId + "-camera" : regionId] else { return nil }
+        return ReceiverRules.eligible(raw, controls: controls)
+    }
+
+    /// A download the dial change cancelled throws URLError(.cancelled), which a caller cannot tell
+    /// from a network failure. When the generation moved, it is the store's refusal instead.
+    private static func refusedIfMoved(_ started: Int, _ store: ReceiverStore,
+                                       _ body: () async throws -> [Channel]) async throws -> [Channel] {
+        do { return try await body() } catch {
+            if started != store.generation { throw CancellationError() }
+            throw error
+        }
+    }
+
     func channels(regionId: String, cameras: Bool) async throws -> [Channel] {
         await settleDial()
         guard let index else { throw ReceiverStoreError.indexNotLoaded }
@@ -327,7 +349,7 @@ final class ReceiverStore {
             raw = cached
         } else if let pending = inFlight[key] {
             // The guide's prefetch and a turn can ask for the same region at once: one download.
-            raw = try await pending.value
+            raw = try await Self.refusedIfMoved(started, self) { try await pending.value }
         } else {
             guard let url = cameras ? index.cameraURL(regionId: regionId) : index.shardURL(regionId: regionId) else {
                 return []
@@ -348,7 +370,7 @@ final class ReceiverStore {
             }
             inFlight[key] = load
             defer { if inFlight[key] == load { inFlight[key] = nil } }
-            raw = try await load.value
+            raw = try await Self.refusedIfMoved(started, self) { try await load.value }
             guard started == generation else { throw CancellationError() }
             shards[key] = raw
         }

@@ -5458,6 +5458,12 @@ func readingAnswerReuse() throws {
     try expectEqual(answer(200, ttl: 600).reuseFor, 480)
     try expectEqual(answer(200, ttl: 300).reuseFor, 290)
     try expect(answer(200, ttl: 5).reuseFor == nil, "a URL about to expire is not reused")
+    // An allowed page is rechecked before its URL runs out, however short the grant.
+    try expectEqual(answer(200, ttl: 600).renewAfter, 480)
+    try expectEqual(answer(200, ttl: 300).renewAfter, 290)
+    try expectEqual(answer(200, ttl: 5).renewAfter, 2.5)
+    try expectEqual(answer(200, ttl: 1).renewAfter, 0.5)
+    try expect(answer(200, ttl: 0).renewAfter > 0, "a spent grant is not rechecked in a tight loop")
     try expectEqual(answer(451).reuseFor, 480)
     try expectEqual(answer(401).reuseFor, 60)
     try expectEqual(answer(403).reuseFor, 60)
@@ -7051,6 +7057,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Guide timeline: a run counts its songs", guideRunsCountTheirSongs),
     ("storedSubtitlesAnswer", storedSubtitlesAnswer),
     ("liveChannelsShowTheirLocalTime", liveChannelsShowTheirLocalTime),
+    ("aGuideTurnSettlesItsRowsByTheRead", aGuideTurnSettlesItsRowsByTheRead),
     ("pnvShuffleWalkWrapsOnce", pnvShuffleWalkWrapsOnce),
     ("pnvNextLapNeverRepeatsAtTheSeam", pnvNextLapNeverRepeatsAtTheSeam),
     ("serverClockCorrectsASlowDevice", serverClockCorrectsASlowDevice),
@@ -7598,6 +7605,13 @@ func liveChannelsShowTheirLocalTime() throws {
     try expectEqual(try channel("Iran").placeAndTime(at: noon), "Iran \u{00B7} 15:30 local time")
     // Every zone named in the table is one the system knows.
     for (country, id) in LocalTime.zones { try expect(TimeZone(identifier: id) != nil, "\(country): \(id)") }
+    // One kept formatter per zone (the guide reads a time per row per press), and kept per zone:
+    // Tehran read after Karachi still reads Tehran's time.
+    let tehran = try require(TimeZone(identifier: "Asia/Tehran"))
+    try expect(LocalTime.formatter(tehran) === LocalTime.formatter(tehran), "the formatter is kept")
+    try expect(LocalTime.formatter(tehran) !== LocalTime.formatter(try require(TimeZone(identifier: "Asia/Karachi"))))
+    try expectEqual(LocalTime.label(for: try channel("Pakistan"), at: noon), "17:00 local time")
+    try expectEqual(LocalTime.label(for: try channel("Iran"), at: noon), "15:30 local time")
 }
 
 func pnvShuffleWalkWrapsOnce() throws {
@@ -7638,3 +7652,46 @@ for (name, body) in tests {
 }
 print("\(tests.count) tests: \(passed) passed, \(failed) failed, \(skipped) skipped")
 exit(failed == 0 ? 0 : 1)
+
+/// GuideTurn: what a region's read does to the rows a guide turn showed (Fable, round 2).
+func aGuideTurnSettlesItsRowsByTheRead() throws {
+    let held = ["a", "b", "c"]
+    // The same list: nothing on screen moves.
+    try expectEqual(GuideTurn.outcome(held: held, read: .channels(held)), .leave)
+    // A channel withdrawn while the controls were stale: the read replaces the rows.
+    try expectEqual(GuideTurn.outcome(held: held, read: .channels(["a", "c"])), .show(["a", "c"]))
+    // No list held (Loading on screen): the read is shown, even when it equals nothing held.
+    try expectEqual(GuideTurn.outcome(held: nil, read: .channels(held)), .show(held))
+    // A failed read never blanks a list on screen; with none, the region reads empty.
+    try expectEqual(GuideTurn.outcome(held: held, read: .failed), .leave)
+    try expectEqual(GuideTurn.outcome(held: nil, read: .failed), .show([]))
+    // A read refused because the dial changed: the old dial's rows go, the region is read again,
+    // and only once.
+    try expectEqual(GuideTurn.outcome(held: held, read: .refused), .readAgain)
+    try expectEqual(GuideTurn.outcome(held: nil, read: .refused, retried: true), .show([]))
+    // The light stays on the channel it was on, by id, when rows above it go.
+    try expectEqual(GuideTurn.litIndex(in: ["a", "c"], lit: "c", playing: "a"), 1)
+    // A lit channel withdrawn: the light goes to the channel playing, else the first row.
+    try expectEqual(GuideTurn.litIndex(in: ["a", "c"], lit: "b", playing: "c"), 1)
+    try expectEqual(GuideTurn.litIndex(in: ["a", "c"], lit: nil, playing: "z"), 0)
+    try expectEqual(GuideTurn.litIndex(in: [], lit: "a", playing: "a"), 0)
+    // Picked from the rows while the read was out: the stepping list takes the read at any
+    // length, so channels the controls withdrew are not stepped to (PR 163, Bugbot).
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .channels(["b"])), ["b"])
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .channels([])), [])
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .channels(["a", "c"])), ["a", "c"])
+    // A list the viewer already stepped into, a failed or a refused read: the list stands.
+    try expectEqual(GuideTurn.steppingList(["x", "y"], held: held, read: .channels(["a"])), nil)
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .failed), nil)
+    try expectEqual(GuideTurn.steppingList(held, held: held, read: .refused), nil)
+    // Left and Right from a listed channel wrap around.
+    try expectEqual(GuideTurn.stepIndex(in: held, from: "c", delta: 1), 0)
+    try expectEqual(GuideTurn.stepIndex(in: held, from: "a", delta: -1), 2)
+    try expectEqual(GuideTurn.stepIndex(in: ["a"], from: "a", delta: 1), nil)
+    // The read dropped the channel playing: Right goes to the first, Left to the last, and the
+    // remote does not go dead (PR 163, CodeRabbit).
+    try expectEqual(GuideTurn.stepIndex(in: ["a", "c", "d"], from: "b", delta: 1), 0)
+    try expectEqual(GuideTurn.stepIndex(in: ["a", "c", "d"], from: "b", delta: -1), 2)
+    try expectEqual(GuideTurn.stepIndex(in: ["c"], from: "b", delta: 1), 0)
+    try expectEqual(GuideTurn.stepIndex(in: [], from: "b", delta: 1), nil)
+}

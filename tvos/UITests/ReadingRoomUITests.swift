@@ -162,7 +162,8 @@ final class ReadingRoomUITests: XCTestCase {
             XCTAssertTrue(kjFocus(onward, app: app), "the remote reaches Continue")
             kjScreenshot("rr-\(skin)-09-continue-row", app: app)
             XCUIRemote.shared.press(.select)
-            XCTAssertTrue(waitForPage(app, position: 2).hasPrefix("2/"), "Continue opens the reader at page 2")
+            let resumed = waitForPage(app, position: 2)
+            XCTAssertTrue(resumed.hasPrefix("2/") && resumed.contains("|page"), "Continue opens the reader at page 2 with the page loaded; state: \(resumed)")
             XCUIRemote.shared.press(.menu)
             app.terminate()
         }

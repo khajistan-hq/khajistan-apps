@@ -372,7 +372,12 @@ final class PicsVidsUITests: XCTestCase {
             let now = surface.value as? String
             XCTAssertNotEqual(now, last, "Up \(press) moved on")
             last = now
-            if let now, !seen.insert(now).inserted { cameRound = true; break }
+            if let now, !seen.insert(now).inserted {
+                // Two videos taking turns would also repeat: the capped deal of 12 must have been
+                // walked first (two spare for videos skipped as undecodable).
+                XCTAssertGreaterThanOrEqual(seen.count, 10, "the stream came round after \(seen.count) of the 12 videos dealt")
+                cameRound = true; break
+            }
         }
         print("PNVREEL came round after \(seen.count) distinct")
         XCTAssertTrue(cameRound, "past the end the stream comes round and shows an object again")
@@ -704,7 +709,11 @@ final class PicsVidsUITests: XCTestCase {
     /// The reel plays on by itself (owner, 2026-11-19: reel should auto play the next video): with
     /// no press at all, the video on screen gives way to the next one when it ends.
     func testReelPlaysTheNextVideoByItself() {
-        let app = launch()
+        // `-kjfakeend 8` (debug build): every video "ends" 8 s into play, so the test does not rest
+        // on how long the day's clips run. It proves an end moves the Reel on, not AVPlayer's own notification.
+        let app = XCUIApplication()
+        app.launchArguments = ["-kjtab", "picsvids", "-kjfakeend", "8"]
+        kjLaunch(app)
         dismissNotice(app)
         openReel(app)
         let surface = app.buttons["pnvViewerSurface"]

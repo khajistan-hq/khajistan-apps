@@ -29,6 +29,8 @@ final class PictureInPictureUITests: XCTestCase {
 
         let current = app.staticTexts["currentChannel"]
         XCTAssertTrue(current.waitForExistence(timeout: 15))
+        // A dead carrier is a skip, not a picture-in-picture failure.
+        try kjTuneUntilPlaying(app)
         let pipControl = app.buttons["pipControl"]
         let captions = app.buttons["captionsControl"]
         XCTAssertTrue(captions.waitForExistence(timeout: 30), "the strip shows once the channel plays")
@@ -105,6 +107,7 @@ final class PictureInPictureUITests: XCTestCase {
         XCUIRemote.shared.press(.select)
         let current = app.staticTexts["currentChannel"]
         XCTAssertTrue(current.waitForExistence(timeout: 15))
+        try kjTuneUntilPlaying(app)
         XCTAssertTrue(app.buttons["captionsControl"].waitForExistence(timeout: 30), "the strip shows once the channel plays")
         let pipControl = app.buttons["pipControl"]
         #if targetEnvironment(simulator)

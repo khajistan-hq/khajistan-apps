@@ -19,6 +19,8 @@ final class StaffDialUITests: XCTestCase {
         app.launchArguments = ["-kjnoautoplay", "YES", "-kjtab", "account"]
         app.launch()
         clearPassword(app)
+        // A failure after Save must not leave the password saved for the next test.
+        addTeardownBlock { [self] in if app.state == .runningForeground { clearPassword(app) } }
 
         let publicCount = try liveNow(app)
         let publicRows = regionCounts(app)

@@ -20,7 +20,7 @@ def remap(day, lo=0, hi=10**9):
     for ch,slots in day['channels'].items():
         ns=[]
         for s in slots:
-            st=s.get('start_second',s['start_minute']*60); en=st+s.get('seconds',s['minutes']*60)
+            st=s['start_second'] if 'start_second' in s else s['start_minute']*60; en=st+(s['seconds'] if 'seconds' in s else s['minutes']*60)
             if en<=lo or st>=hi: continue
             s=dict(s); idx=[]
             for i in s['programmes']:

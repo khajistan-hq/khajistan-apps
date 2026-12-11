@@ -167,6 +167,8 @@ def main(src, out_dir, name, ending=None):
     # composites the pair on the GPU (HEVC with alpha is software-decoded there and dropped a
     # third to two-thirds of its frames while a channel tuned, measured 2026-10-06).
     pair = os.environ.get("KJ_OVERLAY") == "2"
+    # A 1080p source gets no 2160 file; the 1080 tier is always made.
+    tiers = {k: v for k, v in TIERS.items() if v[0] <= w or k == "1080"}
     if pair:
         tiers = {"1080": (1920, 1080)}
         base = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-r", "24"]
@@ -240,7 +242,9 @@ def main(src, out_dir, name, ending=None):
                 img = Pt + g * (1 - at[..., None])
                 encs[tier, skin].stdin.write(np.clip(img + 0.5, 0, 255).astype(np.uint8).tobytes())
     for e in encs.values():
-        e.stdin.close(); e.wait()
+        e.stdin.close()
+    if any([e.wait() for e in encs.values()]):
+        raise SystemExit(f"{name}: an ffmpeg encoder failed")
     if overlay:
         import json
         # The last frame within a tenth of the most the bird covers: a flight that opens and

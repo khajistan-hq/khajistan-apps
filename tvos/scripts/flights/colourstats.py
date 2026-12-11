@@ -1,5 +1,5 @@
-import sys, json, numpy as np, cv2
-sys.path.insert(0,'/tmp/kjhf'); from greykey import frames, probe, key
+import os, sys, json, numpy as np, cv2
+HERE=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,HERE); from greykey import frames, probe, key
 def stats(src, picks):
     w,h=probe(src); fr=list(frames(src,w,h)); B=np.median(np.stack(fr[-4:]).astype(np.float32),axis=0)
     px=[]
@@ -14,5 +14,5 @@ out={'ref':refm}
 for n,p in [('twirl','sd-twirl.mp4'),('swoop','sd-swoop.mp4'),('spiral','sd-spiral.mp4')]:
     w,h=probe(p); n_fr=sum(1 for _ in frames(p,w,h))
     out[n]=stats(p,[int(n_fr*0.25),int(n_fr*0.45),int(n_fr*0.6)])
-json.dump(out,open('colour.json','w'),indent=1)
+json.dump(out,open(os.path.join(HERE,'colour.json'),'w'),indent=1)
 for k,v in out.items(): print(k,[round(x,1) for x in v['mean']],[round(x,1) for x in v['std']])

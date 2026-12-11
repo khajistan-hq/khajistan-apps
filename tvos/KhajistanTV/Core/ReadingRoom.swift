@@ -490,7 +490,9 @@ struct RRPageAnswer: Equatable, Sendable {
     /// and is still rechecked, at half its life.
     var renewAfter: TimeInterval {
         let life = TimeInterval(ttl ?? 480)
-        return life > 10 ? min(480, life - 10) : max(1, life / 2)
+        // The floor only stops a zero or negative life asking in a tight loop; it must stay under
+        // half of a one-second grant, or that grant is rechecked only once it has run out.
+        return life > 10 ? min(480, life - 10) : max(0.25, life / 2)
     }
 
     var reuseFor: TimeInterval? {

@@ -662,37 +662,60 @@ struct ReceiverPlayerView: View {
         let target = regions[((from + delta) % regions.count + regions.count) % regions.count]
         let medium = (destination ?? current).mediaType
         guideRegion = target.id
-        guideLoad?.cancel()
-        let cameras = medium == "camera"
         // A region already read turns in the same frame: no Loading between two full lists.
-        let held = model.receiver.heldChannels(regionId: target.id, cameras: cameras)
+        let held = model.receiver.heldChannels(regionId: target.id, cameras: medium == "camera")?.filter { $0.mediaType == medium }
         if let held {
-            showGuideList(held.filter { $0.mediaType == medium })
+            showGuideList(held)
         } else {
             guideList = []
             guideRow = 0
             guideLoading = true
         }
-        // Read either way: the held list was filtered by controls that may be stale, and the answer
-        // replaces it only where it differs, keeping the lit channel lit.
-        guideLoad = Task {
-            let answer = try? await model.receiver.channels(regionId: target.id, cameras: cameras)
-            guard !Task.isCancelled, guideRow != nil, guideRegion == target.id else { return }
-            // A failed read never blanks a list already on screen.
-            if answer == nil, held != nil { return }
-            let fresh = (answer ?? []).filter { $0.mediaType == medium }
-            if held != nil, fresh.map(\.id) == guideList.map(\.id) { return }
-            let lit = held == nil ? nil : guideRow.flatMap { guideList.indices.contains($0) ? guideList[$0].id : nil }
-            showGuideList(fresh, lit: lit)
-        }
+        readGuideRegion(target.id, medium: medium, held: held?.map(\.id))
         prefetchGuide(around: target.id)
     }
 
-    /// A region's rows on screen, lit on `lit` when given and still listed, else on the channel
+    /// Reads a region the guide has turned to, and settles the rows by GuideTurn: the held list
+    /// was filtered by controls that may be stale, so the read replaces it where it differs,
+    /// keeping the lit channel lit; a failed read leaves it; a read the store refused (the dial
+    /// changed meanwhile) reads once more behind Loading.
+    private func readGuideRegion(_ id: String, medium: String, held: [String]?, retried: Bool = false) {
+        guideLoad?.cancel()
+        guideLoad = Task {
+            var channels: [Channel] = []
+            let read: GuideTurn.Read
+            do {
+                channels = try await model.receiver.channels(regionId: id, cameras: medium == "camera").filter { $0.mediaType == medium }
+                read = .channels(channels.map(\.id))
+            } catch is CancellationError {
+                read = .refused
+            } catch {
+                read = .failed
+            }
+            guard !Task.isCancelled, guideRegion == id else { return }
+            guard guideRow != nil else {
+                // Picked from these rows while the read was out: the stepping list it copied takes
+                // the read's answer too.
+                if case .channels = read, surfChoice == nil, listRegion == id, channels.count > 1 { list = channels }
+                return
+            }
+            switch GuideTurn.outcome(held: held, read: read, retried: retried) {
+            case .leave: break
+            case .show: showGuideList(channels, lit: guideRow.flatMap { guideList.indices.contains($0) ? guideList[$0].id : nil })
+            case .readAgain:
+                guideList = []
+                guideRow = 0
+                guideLoading = true
+                readGuideRegion(id, medium: medium, held: nil, retried: true)
+            }
+        }
+    }
+
+    /// A region's rows on screen, lit on `lit` while it is still listed, else on the channel
     /// playing when the region carries it.
     private func showGuideList(_ channels: [Channel], lit: String? = nil) {
         guideList = channels
-        guideRow = channels.firstIndex { $0.id == lit } ?? channels.firstIndex { $0.id == (destination ?? current).id } ?? 0
+        guideRow = GuideTurn.litIndex(in: channels.map(\.id), lit: lit, playing: (destination ?? current).id)
         guideLoading = false
     }
 

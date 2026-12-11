@@ -6904,6 +6904,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Guide timeline: a run counts its songs", guideRunsCountTheirSongs),
     ("storedSubtitlesAnswer", storedSubtitlesAnswer),
     ("liveChannelsShowTheirLocalTime", liveChannelsShowTheirLocalTime),
+    ("aGuideTurnSettlesItsRowsByTheRead", aGuideTurnSettlesItsRowsByTheRead),
     ("pnvShuffleWalkWrapsOnce", pnvShuffleWalkWrapsOnce),
     ("pnvNextLapNeverRepeatsAtTheSeam", pnvNextLapNeverRepeatsAtTheSeam),
     ("serverClockCorrectsASlowDevice", serverClockCorrectsASlowDevice),
@@ -7493,3 +7494,27 @@ for (name, body) in tests {
 }
 print("\(tests.count) tests: \(passed) passed, \(failed) failed, \(skipped) skipped")
 exit(failed == 0 ? 0 : 1)
+
+/// GuideTurn: what a region's read does to the rows a guide turn showed (Fable, round 2).
+func aGuideTurnSettlesItsRowsByTheRead() throws {
+    let held = ["a", "b", "c"]
+    // The same list: nothing on screen moves.
+    try expectEqual(GuideTurn.outcome(held: held, read: .channels(held)), .leave)
+    // A channel withdrawn while the controls were stale: the read replaces the rows.
+    try expectEqual(GuideTurn.outcome(held: held, read: .channels(["a", "c"])), .show(["a", "c"]))
+    // No list held (Loading on screen): the read is shown, even when it equals nothing held.
+    try expectEqual(GuideTurn.outcome(held: nil, read: .channels(held)), .show(held))
+    // A failed read never blanks a list on screen; with none, the region reads empty.
+    try expectEqual(GuideTurn.outcome(held: held, read: .failed), .leave)
+    try expectEqual(GuideTurn.outcome(held: nil, read: .failed), .show([]))
+    // A read refused because the dial changed: the old dial's rows go, the region is read again,
+    // and only once.
+    try expectEqual(GuideTurn.outcome(held: held, read: .refused), .readAgain)
+    try expectEqual(GuideTurn.outcome(held: nil, read: .refused, retried: true), .show([]))
+    // The light stays on the channel it was on, by id, when rows above it go.
+    try expectEqual(GuideTurn.litIndex(in: ["a", "c"], lit: "c", playing: "a"), 1)
+    // A lit channel withdrawn: the light goes to the channel playing, else the first row.
+    try expectEqual(GuideTurn.litIndex(in: ["a", "c"], lit: "b", playing: "c"), 1)
+    try expectEqual(GuideTurn.litIndex(in: ["a", "c"], lit: nil, playing: "z"), 0)
+    try expectEqual(GuideTurn.litIndex(in: [], lit: "a", playing: "a"), 0)
+}

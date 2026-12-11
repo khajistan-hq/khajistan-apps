@@ -221,8 +221,8 @@ enum NowPlaying {
                     state = step(kept: state.kept, failures: state.failures, answer: await fetch(channelId))
                     if Task.isCancelled { return }
                     due = Date().addingTimeInterval(TimeInterval(pollSeconds))
-                    let shown = state.kept
-                    await update(shown)
+                    // A fetch that outlived a pause shows nothing: the idle count below clears the song (2026-12-11).
+                    if await active() { await update(state.kept) }
                 }
                 wasActive = true
             } else if wasActive {

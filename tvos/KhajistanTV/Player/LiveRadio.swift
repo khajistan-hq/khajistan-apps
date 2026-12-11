@@ -20,6 +20,7 @@ import AVFoundation
 ///   does not leave the listener that far behind live.
 /// - Another content type, or no packet in the first 64 KB, or a fetch that fails before any
 ///   sound: the stream is handed back to AVPlayer and plays plainly, with no dancer.
+/// - Twenty seconds from the request with no sound scheduled: handed back the same way.
 /// - Twelve seconds with no bytes, or the mount closing, is a dead carrier.
 final class LiveRadio: @unchecked Sendable {
     enum Event: Sendable {
@@ -32,6 +33,9 @@ final class LiveRadio: @unchecked Sendable {
     let signal = SignalTap()
 
     private static let preroll = 1.5, lead = 3.0, maxWait = 6.0, stall = 12.0
+    /// Seconds from the request to the first scheduled sound. A mount that keeps sending bytes the
+    /// converter cannot turn into audio is handed back to AVPlayer rather than left silent (2026-12-11).
+    private static let startup = 20.0
 
     private let queue = DispatchQueue(label: "com.khajistan.tv.liveradio")
     private let engine = AVAudioEngine()
@@ -55,6 +59,7 @@ final class LiveRadio: @unchecked Sendable {
     private var nextAt: AVAudioFramePosition = 0
     private var bytesSeen = 0
     private var lastBytes = Date()
+    private var opened = Date()
     private var ended = false
     private var stopped = false
     private var tick: DispatchSourceTimer?
@@ -88,6 +93,7 @@ final class LiveRadio: @unchecked Sendable {
             self.session = session
             var request = URLRequest(url: url)
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            opened = Date()
             session.dataTask(with: request).resume()
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
@@ -294,6 +300,8 @@ final class LiveRadio: @unchecked Sendable {
         drain()
         if Date().timeIntervalSince(lastBytes) > LiveRadio.stall && !ended {
             dead("The signal stopped.")
+        } else if !started && !ended && Date().timeIntervalSince(opened) > LiveRadio.startup {
+            fallBack("no-audio")
         }
     }
 

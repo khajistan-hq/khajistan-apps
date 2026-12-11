@@ -378,10 +378,10 @@ final class TransmissionStore {
         case 200:
             break
         case 401:
-            dropSchedule(.needsPreviewPassword(auth.previewPassword == nil ? nil : "That password did not open the schedule."))
+            dropSchedule(.needsPreviewPassword(auth.previewPassword == nil ? nil : "That password did not open the schedule."), refused: true)
             return
         case 404:
-            dropSchedule(.noSchedule)
+            dropSchedule(.noSchedule, refused: true)
             return
         default:
             dropSchedule(.failed("The schedule returned HTTP \(reply.status)."))
@@ -431,9 +431,11 @@ final class TransmissionStore {
     }
 
     /// A fetch that ended without a schedule: nothing is held, and the page says why.
-    private func dropSchedule(_ state: ScheduleState) {
+    private func dropSchedule(_ state: ScheduleState, refused: Bool = false) {
         // A failed refresh keeps the schedule already on screen; it is tried again next time.
-        if refreshing, programming != nil { refreshing = false; return }
+        // An answer that withdraws it (401, 404) does not: the month held is not served on.
+        if refreshing, programming != nil, !refused { refreshing = false; return }
+        refreshing = false
         programming = nil
         // The month after goes too: a set the server refused must not take it as the month held at
         // the turn without asking.
@@ -491,7 +493,9 @@ final class TransmissionStore {
               let air = StationClock.onAir(p, channel: target, at: Self.now()),
               let playURL = air.programme?.play_url, let route = Transmission.route(for: playURL) else { return nil }
         let gen = generation
-        guard let url = await carrier(for: route, generation: gen), gen == generation else { return nil }
+        // Quiet: a refusal here is for a channel not on screen. The phase and the retry belong to the
+        // channel in front; the caller tunes this one the ordinary way, and that says why.
+        guard let url = await carrier(for: route, generation: gen, quiet: true), gen == generation else { return nil }
         let next = incoming
         next.stop()
         next.holdsSound = true
@@ -529,8 +533,10 @@ final class TransmissionStore {
     /// a set that kept playing would notice (20 s, as on the website).
     func resyncClock() async {
         let before = ServerClock.currentSkew
+        let started = generation
         let after = await ServerClock.sync(clockFile: Self.clockFile, force: true)
-        guard abs(after - before) > 20, case .onAir = phase else { return }
+        // A paused programme stays paused (as accessDidChange): only Play starts it again.
+        guard abs(after - before) > 20, started == generation, player.state != .paused, case .onAir = phase else { return }
         await rejoinLive()
     }
 
@@ -745,12 +751,12 @@ final class TransmissionStore {
     /// The URL to play for a route, or nil once the phase has been set to say why not. As in the
     /// website's resolve(), every route needs a signed-in session, a plain file included, and an
     /// answer is used only if the same viewer is still signed in when it arrives.
-    private func carrier(for route: PlayRoute, generation gen: Int) async -> URL? {
+    private func carrier(for route: PlayRoute, generation gen: Int, quiet: Bool = false) async -> URL? {
         let token: String
         do {
             token = try await auth.validAccessToken()
         } catch {
-            guard gen == generation else { return nil }
+            guard gen == generation, !quiet else { return nil }
             // No session, or one the server refused, is a sign-in; a network failure is not.
             phase = error is AuthError ? .needsSignIn : .failed(error.localizedDescription)
             return nil
@@ -765,7 +771,7 @@ final class TransmissionStore {
             return held.url
         }
         guard let request = Transmission.request(for: route, accessToken: token) else {
-            phase = .failed("This programme has no playable source.")
+            if !quiet { phase = .failed("This programme has no playable source.") }
             return nil
         }
         let reply: Reply
@@ -777,27 +783,27 @@ final class TransmissionStore {
             // A signer that redirects is refused, as the website's fetch does with redirect: 'error'.
             reply = try await send(request, refusingRedirects: true)
         } catch {
-            if gen == generation, !Task.isCancelled { refused(status: 0, reason: nil, generation: gen) }
+            if gen == generation, !Task.isCancelled, !quiet { refused(status: 0, reason: nil, generation: gen) }
             return nil
         }
         guard gen == generation else { return nil }
         if reply.status == 401 {
-            phase = .needsSignIn
+            if !quiet { phase = .needsSignIn }
             return nil
         }
         if reply.status != 200 {
-            refused(status: reply.status, reason: Refusal.reason(from: reply.data), generation: gen)
+            if !quiet { refused(status: reply.status, reason: Refusal.reason(from: reply.data), generation: gen) }
             return nil
         }
         let url: URL
         do {
             url = try Transmission.carrier(from: reply.data, route: route)
         } catch {
-            phase = .failed("This transmission is unavailable right now.")
+            if !quiet { phase = .failed("This transmission is unavailable right now.") }
             return nil
         }
         guard viewer != nil, auth.session?.userId == viewer else {
-            phase = .needsSignIn
+            if !quiet { phase = .needsSignIn }
             return nil
         }
         #if DEBUG

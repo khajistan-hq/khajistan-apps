@@ -20,6 +20,15 @@ final class FilmStore {
     private(set) var state: State = .idle
     /// The password the held catalogue was read with, so a new one reloads it.
     @ObservationIgnored private var loadedWith: String??
+    /// The password a load in flight was asked with, and a count that lets a newer load discard an
+    /// older one's answer (a new password must not be dropped for the load already waiting).
+    @ObservationIgnored private var loadingWith: String??
+    @ObservationIgnored private var loadTicket = 0
+    /// The password `films` was read with: a catalogue read under another one is not kept.
+    @ObservationIgnored private var heldWith: String??
+    /// When the catalogue last answered locked: a launch can open the public list while the app runs.
+    @ObservationIgnored private var lockedAt = Date.distantPast
+    private static let lockedRetry: TimeInterval = 60
     private unowned let auth: AuthStore
     private let urlSession: URLSession
 
@@ -62,9 +71,13 @@ final class FilmStore {
     /// Fetches the catalogue once per preview password. Safe to call again.
     func load() async {
         let password = auth.previewPassword
-        if state == .loading { return }
-        if state == .ready || state == .locked, loadedWith == .some(password) { return }
+        if state == .loading, loadingWith == .some(password) { return }
+        if state == .ready, loadedWith == .some(password) { return }
+        if state == .locked, loadedWith == .some(password), Date().timeIntervalSince(lockedAt) < Self.lockedRetry { return }
         state = .loading
+        loadingWith = .some(password)
+        loadTicket += 1
+        let ticket = loadTicket
         var request = URLRequest(url: Films.catalogueURL(origin: origin))
         if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
         do {
@@ -80,9 +93,12 @@ final class FilmStore {
                 // which fails and is tried again, never read as a wrong password.
                 if code == 404 { code = 401 }
             }
+            guard ticket == loadTicket else { return }
             loadedWith = .some(password)
             if code == 401 {
                 films = []
+                heldWith = .some(password)
+                lockedAt = Date()
                 state = .locked
                 return
             }
@@ -90,11 +106,15 @@ final class FilmStore {
             let catalogue = try await Task.detached(priority: .userInitiated) {
                 try JSONDecoder().decode(FilmCatalogue.self, from: data)
             }.value
+            guard ticket == loadTicket else { return }
             films = Films.offered(catalogue.films)
+            heldWith = .some(password)
             state = .ready
         } catch {
+            guard ticket == loadTicket else { return }
             loadedWith = nil
-            // A catalogue already held stays on screen.
+            // A catalogue already held stays on screen, if it was read under this password.
+            if heldWith != .some(password) { films = [] }
             state = films.isEmpty ? .failed(error.localizedDescription) : .ready
         }
     }

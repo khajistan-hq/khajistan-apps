@@ -567,7 +567,8 @@ enum RRAccess: Equatable, Sendable {
     static func classify(_ answer: RRPageAnswer?) -> RRAccess? {
         guard let answer else { return nil }
         switch answer.status {
-        case 200: return .open
+        // A 200 with no usable page address is not "free to read": the reader would call it unavailable (2026-12-11).
+        case 200: return answer.url == nil ? nil : .open
         case 451: return .rightsPending
         case 401: return answer.accountRequired ? .accountOpen : .members
         case 403: return .members
@@ -904,7 +905,8 @@ enum RRShelves {
         }
         var tabs: [RRTab] = []
         for module in index.modules {
-            let own = titles.filter { index.assign[$0.slug]?.module == module.key }
+            // The romance shelf is not offered, so its titles are not counted or tabbed either (2026-12-11).
+            let own = titles.filter { index.assign[$0.slug]?.module == module.key && index.assign[$0.slug]?.shelf != "romance" }
             guard !own.isEmpty else { continue }
             tabs.append(RRTab(id: module.key, name: module.name, native: module.native,
                               depth: depthLine(own, rights: rights),

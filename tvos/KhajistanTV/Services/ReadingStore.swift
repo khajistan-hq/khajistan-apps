@@ -54,6 +54,8 @@ final class ReadingStore {
     /// Slugs a four-digit retry has proved (signedUrl() :130).
     @ObservationIgnored private var pad4: Set<String> = []
     @ObservationIgnored private var warned: [String: [String: [String]]] = [:]
+    /// A warnings read in flight, shared: a second caller waits for the answer, never for "none".
+    @ObservationIgnored private var warning: [String: Task<[String: [String]], Never>] = [:]
     @ObservationIgnored private let pages = NSCache<NSString, UIImage>()
     /// The server's answer per page and viewer, until it is asked again.
     @ObservationIgnored private var answers: [String: (answer: RRPageAnswer, until: Date)] = [:]
@@ -224,8 +226,10 @@ final class ReadingStore {
         let fetched = await feed
         clock(fromDevice ? "feed from the device" : "feed")
         // Kept rights are required: a shelf must never show a held title as readable.
-        let held = await rightsHeld
-        guard let collections = fetched, !collections.isEmpty, let held = held ?? (fromDevice ? nil : []) else { return false }
+        var asked = await rightsHeld
+        // A failed rights read keeps the last verified set; an empty set stands only when the server said so.
+        if asked == nil, !fromDevice { asked = await loadRights(fromDevice: true) }
+        guard let collections = fetched, !collections.isEmpty, let held = asked else { return false }
         // Rights first and awaited, as the site does: the room's figures must not count what the reader cannot open.
         clock("rights")
         // Ranked before the first paint, so a shelf never reorders under the viewer.
@@ -639,8 +643,11 @@ final class ReadingStore {
     /// Pages that carry a content warning, endpoint to flags. Asked once per collection; a failure means no curtain (:7822).
     func warnings(for slug: String) async -> [String: [String]] {
         if let held = warned[slug] { return held }
-        warned[slug] = [:]
-        let found = await fetch(RRAPI.sensitiveRequest(collection: slug), decode: { RRSensitive.flags(from: $0) }) ?? [:]
+        if let running = warning[slug] { return await running.value }
+        let task = Task { await self.fetch(RRAPI.sensitiveRequest(collection: slug), decode: { RRSensitive.flags(from: $0) }) ?? [:] }
+        warning[slug] = task
+        let found = await task.value
+        warning[slug] = nil
         warned[slug] = found
         return found
     }
@@ -753,11 +760,14 @@ final class ReadingStore {
         let access = auth.accessGeneration
         let token = try? await auth.validAccessToken()
         let key = Self.pageKey(endpoint(issue, page: stored), token: token)
-        if let held = thumbs.object(forKey: key as NSString) { return held }
+        let held = thumbs.object(forKey: key as NSString)
         if thumbAnswers[key].map({ $0.until <= Date() }) ?? true {
             await signThumbnails(issue, stored: [stored])
         }
-        guard let answer = thumbAnswers[key], answer.until > Date(), case .page(let url) = RRPageOutcome.decide(answer.answer) else { return nil }
+        guard access == auth.accessGeneration,
+              let answer = thumbAnswers[key], answer.until > Date(), case .page(let url) = RRPageOutcome.decide(answer.answer) else { return nil }
+        // The picture held is shown only under a grant that is current: it saves the download, not the question.
+        if let held { return held }
         let session = urlSession
         // Taken here, on the main actor: an account change after this line refuses the write.
         let epoch = RRPageDisk.current
@@ -901,7 +911,8 @@ enum RRShelfDisk {
     /// leaves no marker and the kept feed is not used.
     static func keepFeed(_ pages: [(key: String, data: Data)]) {
         try? FileManager.default.removeItem(at: file(feedMarker))
-        for page in pages { write(page.data, page.key) }
+        // A page that did not write leaves no marker: new first pages beside old later ones are not a feed.
+        for page in pages where (try? page.data.write(to: file(page.key), options: .atomic)) == nil { return }
         write(Data("\(pages.count)".utf8), feedMarker)
     }
 
@@ -950,6 +961,10 @@ enum RRPageDisk {
     /// the purge. The lock orders a write and a purge.
     private static let lock = NSLock()
     nonisolated(unsafe) private static var epoch = 0
+    /// Writes since the folder was last trimmed (under `lock`): the budget holds through a long
+    /// session, not only at launch.
+    nonisolated(unsafe) private static var writesSinceTrim = 0
+    private static let trimEvery = 100
     static var current: Int { lock.withLock { epoch } }
 
     /// Sign-out: no page a signed-in reader opened stays on the device.
@@ -975,6 +990,8 @@ enum RRPageDisk {
         lock.withLock {
             guard started == epoch else { return }
             RRPrivateFiles.write(sealed, to: file(path))
+            writesSinceTrim += 1
+            if writesSinceTrim >= trimEvery { writesSinceTrim = 0; trim() }
         }
     }
 

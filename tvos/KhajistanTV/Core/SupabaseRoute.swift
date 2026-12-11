@@ -153,9 +153,11 @@ enum SupabaseRoute {
 
     /// A request on the project could not connect: ask both ways again, and say whether there is now
     /// a working route other than the one that failed, so the caller can try once more on it.
-    static func reconsider(after error: Error) async -> Bool {
+    /// `from` is the route the failed request was built on, when the caller knows it: another request may
+    /// have moved the route since (2026-12-11).
+    static func reconsider(after error: Error, from route: Path? = nil) async -> Bool {
         guard isUnreachable(error) else { return false }
-        let before = path
+        let before = route ?? path
         askAgain()
         let after = await settle()
         return after != before && after != .unreachable
@@ -169,7 +171,8 @@ enum SupabaseRoute {
     /// failed the schedule, the Receiver index and the stream token at once with no second try.
     static func data(for request: URLRequest, session: URLSession, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse) {
         var routedRequest = request
-        routedRequest.url = request.url.map { routed($0) }
+        var usedPath = path
+        routedRequest.url = request.url.map { routed($0, via: usedPath) }
         let onProject = request.url.map(isProject) ?? false
         if onProject, path == .unreachable {
             // Ask again now and then, so the apps come back by themselves when the network does.
@@ -179,12 +182,13 @@ enum SupabaseRoute {
                 _ = await settle()
             }
             if path == .unreachable { throw URLError(.cannotConnectToHost) }
-            routedRequest.url = request.url.map { routed($0) }
+            usedPath = path
+            routedRequest.url = request.url.map { routed($0, via: usedPath) }
         }
         do {
             return try await session.data(for: routedRequest, delegate: delegate)
         } catch {
-            if onProject, await reconsider(after: error) {
+            if onProject, await reconsider(after: error, from: usedPath) {
                 routedRequest.url = request.url.map { routed($0) }
                 return try await session.data(for: routedRequest, delegate: delegate)
             }

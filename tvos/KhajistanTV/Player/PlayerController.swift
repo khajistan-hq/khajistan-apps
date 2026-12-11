@@ -47,6 +47,9 @@ final class PlayerController {
     @ObservationIgnored private var fadeInPending = false
     /// Where a part-way join's seek landed, until the picture has moved on from it.
     @ObservationIgnored private var landedAt: Double?
+    /// The part-way join's start, kept until its seek is made: a Pause before the item is ready
+    /// must not let Play start the item from its head (2026-12-11).
+    @ObservationIgnored private var pendingStart: Double?
     /// Set while this signal tunes out of sight behind the one on screen: its sound waits for
     /// `releaseSound()`, at the cut, instead of coming up as soon as it plays.
     @ObservationIgnored var holdsSound = false
@@ -105,6 +108,7 @@ final class PlayerController {
         state = .tuning
         signal = nil
         landedAt = nil
+        pendingStart = nil
         timeoutTask?.cancel()
         removeItemObservers()
         stopLive()
@@ -137,6 +141,7 @@ final class PlayerController {
         // A transmission joined part-way through starts where the clock has got to. The seek
         // waits for the item to be ready: one asked for earlier is not reliably honoured on HLS.
         let start: Double? = (seekTo ?? 0) > 0 ? seekTo : nil
+        pendingStart = start
 
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             let status = observed.status
@@ -191,6 +196,14 @@ final class PlayerController {
             try? await Task.sleep(for: .seconds(30))
             guard let self, !Task.isCancelled, gen == self.generation, self.state == .tuning else { return }
             Self.log.error("did not start within 30 s")
+            // The attempt ends here: its item must not become ready later and play over the
+            // failure (2026-12-11). A retry attaches a new signal.
+            self.generation += 1
+            self.removeItemObservers()
+            self.stopLive()
+            self.player.pause()
+            self.player.replaceCurrentItem(with: nil)
+            self.pendingStart = nil
             self.state = .failed(Self.unreachable)
         }
     }
@@ -274,7 +287,13 @@ final class PlayerController {
             Task { await ramp(to: 1, over: 0.5) }
         } else {
             state = .tuning
-            player.play()
+            if let start = pendingStart {
+                // The join's seek was never made (paused before the item was ready): make it now,
+                // or when the item is ready, and play from there.
+                if player.currentItem?.status == .readyToPlay { begin(at: start, generation: generation) }
+            } else {
+                player.play()
+            }
             // syncWithPlayer finds .tuning already set and would not start the watch, so a stream
             // that died while paused sat on "Connecting…" for good (PlayerStall harness).
             watchForStall()
@@ -342,6 +361,7 @@ final class PlayerController {
         generation += 1
         timeoutTask?.cancel()
         timeoutTask = nil
+        pendingStart = nil
         stopLive()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -448,6 +468,7 @@ final class PlayerController {
         print("KJTUNE ready after=\(ContinuousClock.now - attachedAt) seekTo=\(start.map { String(format: "%.0f", $0) } ?? "-")")
         #endif
         guard let start else { return }
+        pendingStart = nil
         // Up to two seconds early is allowed, so the seek lands on a keyframe instead of decoding
         // forward to the exact frame: joining a transmission does not need frame accuracy, and
         // the subtitles read the player's own clock, so they stay in step.

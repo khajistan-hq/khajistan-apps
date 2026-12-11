@@ -451,6 +451,11 @@ func surfPlanSkipsDeadChannelsWithoutSpendingTheWalk() throws {
     // All dead: no plan, even though the catalogue is complete and would cycle for ever.
     try expect(history.plan(for: choice, skipping: ["a", "b", "c"]) == nil)
     try expect(SurfHistory().plan(for: choice, skipping: []) == nil)
+    // One channel, and it is on air: Surf has no other to pick. Off air, that one channel is the pick.
+    var single = SurfHistory()
+    let only = SurfCatalogue(channels: [channels[0]], missingRegions: [])
+    try expect(single.press(only, for: choice, onAir: channels[0]) == nil, "the channel on air is never the pick")
+    try expect(single.press(only, for: choice, onAir: nil)?.id == "a", "a single channel not on air is still picked")
 }
 
 func eligibilityKeepsTheGoodAndDropsEachWithdrawal() throws {
@@ -1555,6 +1560,28 @@ func returnTimeWeighsEachStripByItsOwnDay() throws {
     try expectEqual(try require(StationClock.nextSlot(tied, channel: "g", iso: "2026-11-01", minute: 720, second: 43_200)).slot.programmes, [2])
 }
 
+func aLateFiledStripDoesNotHideAnEarlierStripOnTheNextDay() throws {
+    // Filed on the 5th at 26:00 (02:00 on the 6th); at 23:00 on the 5th the 6th's own 00:30 comes first.
+    let late = #"{"date":"2026-11-05","channels":{"g":[{"start":"02:00","start_minute":1560,"minutes":10,"start_second":93600,"seconds":600,"show":"open","programmes":[2]}]}}"#
+    let early = #"{"date":"2026-11-06","channels":{"g":[{"start":"00:30","start_minute":30,"minutes":10,"start_second":1800,"seconds":600,"show":"open","programmes":[1]}]}}"#
+    let both = try decode(Programming.self, gapScheduleJSON().replacingOccurrences(of: #"{"date":"2026-11-05","channels":{"g":[]}}"#, with: late)
+        .replacingOccurrences(of: #"{"date":"2026-11-06","channels":{"g":[]}}"#, with: early))
+    let next = try require(StationClock.nextSlot(both, channel: "g", iso: "2026-11-05", minute: 1380, second: 82_800))
+    try expectEqual([next.slot.start, next.date], ["00:30", "2026-11-06"])
+    try expectEqual(StationClock.returnLabel(both, channel: "g", iso: "2026-11-05", second: 82_800), "00:30 PKT")
+    // Negative: without the 6th's strip, the late one is still the answer; a strip inside today still wins.
+    let lateOnly = try decode(Programming.self, gapScheduleJSON().replacingOccurrences(of: #"{"date":"2026-11-05","channels":{"g":[]}}"#, with: late))
+    try expectEqual(try require(StationClock.nextSlot(lateOnly, channel: "g", iso: "2026-11-05", minute: 1380, second: 82_800)).slot.start, "02:00")
+}
+
+func aCarriedStripGivesWayWhenTheDaysOwnStripStarts() throws {
+    let json = #"{"_meta":{"channels":[{"id":"g","number":21,"name":"Channel 21 · Gap"}]},"shows":{"s":{"slug":"s","name":"Show"}},"programme_order":["A","B"],"programmes":{"A":{"id":"A","title":"carried","seconds":5400},"B":{"id":"B","title":"own","seconds":600}},"days":[{"date":"2026-11-05","channels":{"g":[{"start":"23:30","start_minute":1410,"minutes":90,"start_second":84600,"seconds":5400,"show":"s","programmes":[0]}]}},{"date":"2026-11-06","channels":{"g":[{"start":"00:30","start_minute":30,"minutes":10,"start_second":1800,"seconds":600,"show":"s","programmes":[1]}]}}]}"#
+    let p = try decode(Programming.self, json)
+    let slots = StationClock.timeline([p], channel: 21, from: pkt(2026, 11, 6, 0, 0, 0), to: pkt(2026, 11, 6, 1, 30, 0))
+    try expectEqual(slots.first?.end, pkt(2026, 11, 6, 0, 30, 0), "the carried programme ends where the day's own strip starts")
+    try expect(slots.contains { $0.start == pkt(2026, 11, 6, 0, 30, 0) && $0.end == pkt(2026, 11, 6, 0, 40, 0) }, "and the strip is drawn from its own start")
+}
+
 func followingWalksTheRosterAndHandsBackToTheClock() throws {
     let p = try syntheticSchedule()
     let inside = pkt(2026, 10, 10, 6, 12, 30)       // p1, 150 s in
@@ -2634,8 +2661,19 @@ func clickTallyTellsADoubleFromTwoSingles() throws {
     // A second click before the first settled, but past the window: the first is replaced, not doubled.
     try expectEqual(tally.click(at: 40), .wait)
     try expectEqual(tally.click(at: 41), .wait)
-    try expect(!tally.settle(40), "the replaced click does not act")
+    try expect(tally.settle(40), "the first click ran out its window alone: it is a single click, though its wait came back late")
+    try expect(!tally.settle(40), "and is spent once")
     try expect(tally.settle(41))
+    // The same at the real edge: the wait returns after a second click 0.31 s later.
+    try expectEqual(tally.click(at: 45), .wait)
+    try expectEqual(tally.click(at: 45.31), .wait)
+    try expect(tally.settle(45), "a click 0.31 s later does not swallow the first")
+    try expect(tally.settle(45.31))
+    tally.cancel()
+    try expectEqual(tally.click(at: 46), .wait)
+    try expectEqual(tally.click(at: 46.31), .wait)
+    tally.cancel()
+    try expect(!tally.settle(46) && !tally.settle(46.31), "leaving settles nothing, lapsed or not")
     // A triple click: a double, then a fresh click.
     try expectEqual(tally.click(at: 50), .wait)
     try expectEqual(tally.click(at: 50.1), .double)
@@ -5184,6 +5222,9 @@ func readingPageAnswers() throws {
     try expectEqual(RRPageOutcome.decide(RRPageAnswer.parse(status: 503, body: Data(#"{"error":"storage unavailable"}"#.utf8))), .unavailable)
     try expectEqual(RRPageOutcome.decide(RRPageAnswer.parse(status: 500, body: Data("<html>".utf8))), .unavailable)
     try expectEqual(RRAccess.classify(nil), nil)
+    // A 200 with no address, or one on another host, is not a readable page: no "Free" line.
+    try expectEqual(RRAccess.classify(RRPageAnswer.parse(status: 200, body: Data("{}".utf8))), nil)
+    try expectEqual(RRAccess.classify(RRPageAnswer.parse(status: 200, body: Data(#"{"url":"https://evil.example/a.jpg"}"#.utf8))), nil)
     // An address on another host, or not https, is not an answer.
     for url in ["https://evil.example/a.jpg", "http://\(KJConfig.supabase.host!)/a.jpg", "//evil.example/a.jpg", "file:///etc/passwd"] {
         let foreign = RRPageAnswer.parse(status: 200, body: Data(#"{"url":"\#(url)"}"#.utf8))
@@ -5467,18 +5508,18 @@ func readingShelves() throws {
     {"modules":[{"key":"arabic","name":"Arabic","native":"x"},{"key":"urdu","name":"Urdu","native":null},{"key":"pashto","name":"Pashto"}],
      "shelves":[{"key":"children","name":"Children"},{"key":"romance","name":"Romance"},{"key":"cinema","name":"Cinema & Showbusiness"}],
      "assign":{"a":{"module":"urdu","shelf":"cinema"},"b":{"module":"urdu","shelf":"children"},"c":{"module":"urdu","shelf":"romance"},
-               "d":{"module":"arabic","shelf":"mystery"},"e":{"module":"urdu"},"f":{"module":null,"shelf":"cinema"}}}
+               "d":{"module":"arabic","shelf":"mystery"},"e":{"module":"urdu"},"f":{"module":null,"shelf":"cinema"},"h":{"module":"pashto","shelf":"romance"}}}
     """.utf8)))
-    let titles = [title("a"), title("b"), title("c"), title("d"), title("e"), title("f"), title("g")]
+    let titles = [title("a"), title("b"), title("c"), title("d"), title("e"), title("f"), title("g"), title("h")]
     let tabs = RRShelves.tabs(titles: titles, index: index, rights: ["b"])
     // Tabs follow the index's order, a language with nothing is not a tab, Unfiled closes the list.
-    try expectEqual(tabs.map(\.id), ["arabic", "urdu", "unfiled"])
+    try expectEqual(tabs.map(\.id), ["arabic", "urdu", "unfiled"], "pashto holds only a romance title: no tab with a count and no rows")
     try expectEqual(tabs[1].rows.map(\.id), ["children", "cinema", "unfiled"], "the index's shelf order, romance not offered, no shelf last")
     try expectEqual(tabs[1].rows.map(\.name), ["Children", "Cinema & Showbusiness", "Unfiled"])
     try expectEqual(tabs[0].rows.map(\.name), ["Mystery"], "a shelf the index does not define is named from its key, never printed raw")
     try expectEqual(tabs[2].rows[0].titles.map(\.slug), ["f", "g"], "no module, or none that exists, is unfiled")
     // Figures: the room's three, rights-held titles named beside and left out of them.
-    try expectEqual(tabs[1].depth, "3 titles \u{00B7} 6 issues \u{00B7} 60 pages \u{00B7} 1 cover-only, pending rights", "urdu holds a, b (held), c, e")
+    try expectEqual(tabs[1].depth, "2 titles \u{00B7} 4 issues \u{00B7} 40 pages \u{00B7} 1 cover-only, pending rights", "urdu shows a, b (held), e; c is on the romance shelf, which is not offered, so it is not counted")
     try expectEqual(RRShelves.depthLine([title("a", issues: 1, pages: 1)], rights: []), "1 title \u{00B7} 1 issue \u{00B7} 1 pages")
     try expectEqual(RRShelves.depthLine([title("a", issues: 1, pages: 0)], rights: []), "1 title \u{00B7} 1 issue", "no pages, no pages figure")
     // Without the index: one tab, a row per region, west to east, the unlabelled last.
@@ -5991,6 +6032,17 @@ func serverClockFloorKeepsAnAccurateDevice() throws {
     _ = ServerClock.apply(server: t0, sent: t0, received: t0)
 }
 
+func serverClockIgnoresASupersededRequest() throws {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    _ = ServerClock.apply(server: t0.addingTimeInterval(600), sent: t0, received: t0.addingTimeInterval(0.1))
+    // A request older than the newest one finishes late: its reading is not published.
+    let stale = ServerClock.generation - 1
+    try expectClose(ServerClock.apply(server: t0.addingTimeInterval(-900), sent: t0, received: t0, generation: stale), 600.45)
+    try expectClose(ServerClock.currentSkew, 600.45)
+    // The newest request does publish.
+    try expectEqual(ServerClock.apply(server: t0, sent: t0, received: t0, generation: ServerClock.generation), 0)
+}
+
 func serverClockReadsTheHTTPDateHeader() throws {
     let d = try expectNotNil(ServerClock.parseHTTPDate("Tue, 10 Nov 2026 07:02:54 GMT"))
     try expectEqual(d.timeIntervalSince1970, 1_794_294_174)
@@ -6068,6 +6120,24 @@ func aBurstOfFailuresStartsOneAsking() throws {
     Task.detached { SupabaseRoute.askAgain(); _ = await SupabaseRoute.settle(); again.signal() }
     try expect(again.wait(timeout: .now() + 10) == .success)
     try expect(counter.count == 2, "a later failure asks again")
+}
+
+func aRequestStartedOnTheOldRouteRetriesOnTheNewOne() throws {
+    let real = SupabaseRoute.decider
+    defer { SupabaseRoute.decider = real; SupabaseRoute.forgetAsking() }
+    SupabaseRoute.decider = { .proxy }
+    func ask(from route: SupabaseRoute.Path) -> Bool {
+        SupabaseRoute.forgetAsking()
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var answer = false
+        Task.detached { answer = await SupabaseRoute.reconsider(after: URLError(.cannotConnectToHost), from: route); done.signal() }
+        done.wait()
+        return answer
+    }
+    // The request left on direct and the proxy now answers: go again, whatever route the app holds now.
+    try expect(ask(from: .direct), "direct failed, proxy works")
+    // The request already left on the proxy: the proxy answering is not a new way.
+    try expect(!ask(from: .proxy), "proxy failed, proxy is not another route")
 }
 
 func aDroppedConnectionIsSentOnceMoreForARepeatableRequestOnly() throws {
@@ -6934,6 +7004,7 @@ let tests: [(String, () throws -> Void)] = [
     ("pnvNextLapNeverRepeatsAtTheSeam", pnvNextLapNeverRepeatsAtTheSeam),
     ("serverClockCorrectsASlowDevice", serverClockCorrectsASlowDevice),
     ("serverClockFloorKeepsAnAccurateDevice", serverClockFloorKeepsAnAccurateDevice),
+    ("serverClockIgnoresASupersededRequest", serverClockIgnoresASupersededRequest),
     ("serverClockReadsTheHTTPDateHeader", serverClockReadsTheHTTPDateHeader),
     ("serverClockKeepsNoFailedReadingAndForceReplacesAnOldOne", serverClockKeepsNoFailedReadingAndForceReplacesAnOldOne),
     ("nowPlayingReadsTheRPC", nowPlayingReadsTheRPC),
@@ -7009,6 +7080,8 @@ let tests: [(String, () throws -> Void)] = [
     ("nextSlot rolls over every kind of day end", nextSlotRollsOverEveryKindOfDayEnd),
     ("Return time looks past tomorrow, and says the day a day or more off", returnTimeLooksPastTomorrow),
     ("Return time weighs each strip by its own day", returnTimeWeighsEachStripByItsOwnDay),
+    ("A late-filed strip does not hide an earlier strip on the next day", aLateFiledStripDoesNotHideAnEarlierStripOnTheNextDay),
+    ("A carried strip gives way when the day's own strip starts", aCarriedStripGivesWayWhenTheDaysOwnStripStarts),
     ("Up next names only a strip under a day away", upNextNamesOnlyAStripUnderADayAway),
     ("following() reads Up next from the clock", followingReadsUpNextFromTheClock),
     ("Up next crosses the month end from next_day", upNextCrossesTheMonthEndFromNextDay),
@@ -7030,6 +7103,7 @@ let tests: [(String, () throws -> Void)] = [
     ("A dropped connection is sent once more, for GET and HEAD only", aDroppedConnectionIsSentOnceMoreForARepeatableRequestOnly),
     ("A player is retuned only for the network, never past a refusal", aPlayerIsRetunedOnlyForTheNetwork),
     ("A burst of failed requests starts one network check, not one each", aBurstOfFailuresStartsOneAsking),
+    ("A request started on the old route retries on the new one", aRequestStartedOnTheOldRouteRetriesOnTheNewOne),
     ("The differential comparator can fail", differentialComparatorCanFail),
     ("Edges and the end of the grid", stationClockEdgesAndTheEndOfTheGrid),
     ("following() at every fixture instant", followingAgreesWithTheRosterAtEveryFixtureInstant),

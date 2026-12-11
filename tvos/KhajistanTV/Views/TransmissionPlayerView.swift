@@ -87,7 +87,7 @@ struct TransmissionPlayerView: View {
     /// reasonable time" (PR 150's tvOS check, 2026-11-28).
     private var screen: some View {
         ZStack {
-            palette.ground.ignoresSafeArea()
+            palette.ground.ignoresSafeArea().zIndex(-2)
             // Read from a view that ignores the safe area: one laid out inside it reports insets of 0,
             // and the layer then lost its margins (captions sat on the screen's bottom edge). A reading
             // of 0 keeps the tvOS default the state starts with.
@@ -100,6 +100,9 @@ struct TransmissionPlayerView: View {
                 TransmissionGuide(rows: guideRows, current: store.channelNumber, grid: guideGrid, kind: guideKind(guideGrid),
                                   station: store.stationLine)
                     .transition(.opacity)
+                    // Above the ground, under the picture: without it the closing guide lost its
+                    // place in the stack and vanished at once instead of fading (as the Receiver's).
+                    .zIndex(-1)
             }
             // The whole of what the channel shows (the picture, the dancer, the off-air card) is
             // one layer, and with the guide open that layer is drawn at the size and place of the

@@ -53,6 +53,11 @@ final class PlayerController {
     /// Set while this signal tunes out of sight behind the one on screen: its sound waits for
     /// `releaseSound()`, at the cut, instead of coming up as soon as it plays.
     @ObservationIgnored var holdsSound = false
+    /// Set while this signal is cued: loaded behind the one on screen, paused at its start, with
+    /// no start-up timeout and no Now Playing card until `go()` (ProgrammeCue).
+    @ObservationIgnored private(set) var cued = false
+    /// A cued signal that is loaded and seeked to its start, ready for the cut.
+    @ObservationIgnored private(set) var cueReady = false
     /// What `attach` was last asked to play, and when: a network failure retunes it once.
     @ObservationIgnored private var tuned: Tuned?
     /// When the last retune was: a failure within `retuneSpacing` of it is shown, not retuned.
@@ -90,7 +95,10 @@ final class PlayerController {
     /// reverent (DancerView.swift). `live` plays a live MP3 or AAC radio mount through
     /// LiveRadio, the only way its samples can be read; anything it cannot play comes back here
     /// and plays on AVPlayer, with no dancer.
-    func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool = true, listen: Bool = false, live: Bool = false) {
+    /// `cue` loads the signal paused at `seekTo` and waits for `go()`; it is never a live radio.
+    func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool = true, listen: Bool = false, live: Bool = false, cue: Bool = false) {
+        cued = cue
+        cueReady = false
         tuned = Tuned(url: url, seekTo: seekTo, title: title, subtitle: subtitle, isLive: isLive, listen: listen, live: live)
         retunedAt = nil
         retunePending = false
@@ -112,15 +120,13 @@ final class PlayerController {
         timeoutTask?.cancel()
         removeItemObservers()
         stopLive()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
-            MPMediaItemPropertyTitle: title,
-            MPMediaItemPropertyArtist: subtitle ?? "Khajistan",
-            MPNowPlayingInfoPropertyIsLiveStream: isLive
-        ]
-        startTimeout(gen)
+        if !cue {
+            announce(title: title, subtitle: subtitle, isLive: isLive)
+            startTimeout(gen)
+        }
 
         // Local recordings use AVPlayer's audio tap; LiveRadio accepts HTTP radio mounts only.
-        if live && listen && !url.isFileURL {
+        if live && listen && !url.isFileURL && !cue {
             player.replaceCurrentItem(with: nil)
             fadeTask?.cancel()
             fadeInPending = true
@@ -182,7 +188,35 @@ final class PlayerController {
         player.volume = 0
         fadeInPending = true
         player.replaceCurrentItem(with: item)
-        if start == nil { player.play() }
+        if start == nil && !cue { player.play() }
+    }
+
+    private func announce(title: String, subtitle: String?, isLive: Bool) {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: subtitle ?? "Khajistan",
+            MPNowPlayingInfoPropertyIsLiveStream: isLive
+        ]
+    }
+
+    /// The cut for a cued signal: it plays from where it waits, its sound comes up once it plays,
+    /// and the start-up timeout and the Now Playing card are its own from here.
+    func go() {
+        guard cued else { return }
+        cued = false
+        cueReady = false
+        holdsSound = false
+        // Its frame at the start is already drawn in its layer: no wait for the clock to move.
+        landedAt = nil
+        if let t = tuned {
+            announce(title: t.title, subtitle: t.subtitle, isLive: t.isLive)
+            // Stamped again here: a retune counts the time since the programme came on, not since
+            // it was cued, or it would land up to `ProgrammeCue.lead` seconds ahead.
+            tuned = Tuned(url: t.url, seekTo: t.seekTo, title: t.title, subtitle: t.subtitle,
+                          isLive: t.isLive, listen: t.listen, live: t.live)
+        }
+        startTimeout(generation)
+        player.play()
     }
 
     /// The one thing a viewer is told when a signal fails. The system's own error ("A TLS error
@@ -358,6 +392,10 @@ final class PlayerController {
         player.isMuted = false
         fadeTask?.cancel()
         fadeInPending = false
+        // A cued signal never set the Now Playing card: the card is the programme on screen's.
+        let wasCued = cued
+        cued = false
+        cueReady = false
         generation += 1
         timeoutTask?.cancel()
         timeoutTask = nil
@@ -366,7 +404,7 @@ final class PlayerController {
         player.pause()
         player.replaceCurrentItem(with: nil)
         removeItemObservers()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if !wasCued { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         state = .idle
         signal = nil
     }
@@ -467,7 +505,10 @@ final class PlayerController {
         #if DEBUG
         print("KJTUNE ready after=\(ContinuousClock.now - attachedAt) seekTo=\(start.map { String(format: "%.0f", $0) } ?? "-")")
         #endif
-        guard let start else { return }
+        guard let start else {
+            if cued { cueReady = true }
+            return
+        }
         pendingStart = nil
         // Up to two seconds early is allowed, so the seek lands on a keyframe instead of decoding
         // forward to the exact frame: joining a transmission does not need frame accuracy, and
@@ -481,6 +522,7 @@ final class PlayerController {
                 // A time the player cannot read holds nothing: NaN would never compare as moved.
                 let landed = self.player.currentTime().seconds
                 self.landedAt = landed.isFinite ? landed : nil
+                if self.cued { self.cueReady = true; return }
                 self.player.play()
             }
         }
@@ -571,6 +613,13 @@ final class PlayerController {
     /// (SupabaseRoute.retunesPlayback) is retuned once with a fresh item, at the same live
     /// position; a refusal, or a second failure within a minute of the retune, is shown.
     private func fail(error: Error?, stalled: Bool = false) {
+        // A cued signal that fails is not retuned out of sight: the cut loads the programme anew.
+        if cued {
+            cueReady = false
+            player.pause()
+            state = .failed(Self.unreachable)
+            return
+        }
         // A late error from the item a retune is about to replace must not call the retune off.
         guard !retunePending else { return }
         // A signal already failed (the 30 s start-up timeout) is finished: a late error from its

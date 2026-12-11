@@ -8,6 +8,7 @@ import XCTest
 final class PictureInPictureUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
+        try XCTSkipUnless(kjLiveMedia, "picture in picture needs live media: the local test video is a file on the Mac, which a device cannot read")
     }
 
     func testPictureGoesToTheCorner() throws {
@@ -35,7 +36,11 @@ final class PictureInPictureUITests: XCTestCase {
         // PiP sits in the same strip as CC, so it is there now or not at all. The Apple TV
         // simulator answers isPictureInPictureSupported() with false (Xcode 27, 2026-11-06) and
         // the strip leaves PiP out; only a real Apple TV can run the rest.
+        #if targetEnvironment(simulator)
         guard pipControl.exists else { throw XCTSkip("this device has no picture in picture") }
+        #else
+        XCTAssertTrue(pipControl.exists, "a real Apple TV shows picture in picture in the strip")
+        #endif
         kjPause(3)
         // Up wakes the strip and lights CC; PiP sits at the end of it.
         XCUIRemote.shared.press(.up)
@@ -102,7 +107,11 @@ final class PictureInPictureUITests: XCTestCase {
         XCTAssertTrue(current.waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["captionsControl"].waitForExistence(timeout: 30), "the strip shows once the channel plays")
         let pipControl = app.buttons["pipControl"]
+        #if targetEnvironment(simulator)
         guard pipControl.exists else { throw XCTSkip("this device has no picture in picture") }
+        #else
+        XCTAssertTrue(pipControl.exists, "a real Apple TV shows picture in picture in the strip")
+        #endif
         kjPause(3)
         XCUIRemote.shared.press(.up)   // lights CC
         kjPause(0.6)

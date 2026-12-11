@@ -13,6 +13,7 @@ struct TransmissionView: View {
     /// has closed. A cover cannot open over one that is still on its way down.
     @State private var chosen: Int?
     @State private var openAfterSignIn: Int?
+    @State private var chosenGuide = false
     @State private var playing: ChannelChoice?
     /// This visit to the tab has started a channel already: Back from the player stays here.
     @State private var started = false
@@ -24,6 +25,8 @@ struct TransmissionView: View {
 
     private struct ChannelChoice: Identifiable {
         let number: Int
+        /// From the tab or Watch: the player opens on the guide (TransmissionPlayerView.opensGuide).
+        var guide = false
         var id: Int { number }
     }
 
@@ -71,7 +74,7 @@ struct TransmissionView: View {
             SignInView(onSignedIn: { openAfterSignIn = chosen })
         }
         .kjFullScreenCover(item: $playing) { choice in
-            TransmissionPlayerView(channel: choice.number)
+            TransmissionPlayerView(channel: choice.number, opensGuide: choice.guide)
         }
         // A Top Shelf link: the station page, or one channel tuned from it. Held while the welcome
         // is still going, so the player's cover is not presented under it and dropped.
@@ -169,7 +172,7 @@ struct TransmissionView: View {
                     .padding(.leading, -26)
                 } else {
                     Button("Watch") {
-                        if let number = firstChannel() { choose(number) }
+                        if let number = firstChannel() { choose(number, guide: true) }
                     }
                     .buttonStyle(HouseButtonStyle())
                     .padding(.leading, -26)
@@ -201,7 +204,7 @@ struct TransmissionView: View {
               model.auth.isSignedIn || store.isScheduleFile,
               !model.welcomeOnScreen, model.link == nil, let number = firstChannel() else { return }
         started = true
-        choose(number)
+        choose(number, guide: true)
     }
 
     /// The last channel watched, if the schedule still has it; else the lowest-numbered channel on
@@ -220,12 +223,13 @@ struct TransmissionView: View {
 
     /// A signed-in viewer opens the channel. A signed-out one signs in first, and the channel
     /// opens when the sign-in screen has closed.
-    private func choose(_ number: Int) {
+    private func choose(_ number: Int, guide: Bool = false) {
         // Any way in (the tab, Watch, a link) counts as this visit's start.
         started = true
         if model.auth.isSignedIn || store.isScheduleFile {
-            playing = ChannelChoice(number: number)
+            playing = ChannelChoice(number: number, guide: guide)
         } else {
+            chosenGuide = guide
             chosen = number
             showSignIn = true
         }
@@ -233,7 +237,7 @@ struct TransmissionView: View {
 
     private func openChosen() {
         if let number = openAfterSignIn {
-            playing = ChannelChoice(number: number)
+            playing = ChannelChoice(number: number, guide: chosenGuide)
         }
         openAfterSignIn = nil
         chosen = nil

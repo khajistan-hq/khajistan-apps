@@ -53,7 +53,7 @@ final class DeepLinkUITests: XCTestCase {
         let schedule = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/programming-seven-channels.json").path
         let app = XCUIApplication()
-        app.launchArguments = ["-kjskin", "day", "-kjtab", "transmission", "-kjschedulefile", schedule,
+        app.launchArguments = ["-kjskin", "day", "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", schedule,
                                "-kjnow", "2026-11-04T12:00:00+05:00", "-kj.transmission.lastChannel", "7"]
         kjLaunch(app)
         // The tab plays the last channel watched at once (owner, 2026-11-28): Channel 7 here.

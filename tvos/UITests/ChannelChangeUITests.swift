@@ -116,7 +116,7 @@ final class ChannelChangeUITests: XCTestCase {
         let schedule = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/programming-2026-10.json").path
         let station = XCUIApplication()
-        station.launchArguments = ["-kjskin", "day", "-kjtab", "transmission", "-kjschedulefile", schedule,
+        station.launchArguments = ["-kjskin", "day", "-kjtab", "transmission", "-kjnowayguide", "YES", "-kjschedulefile", schedule,
                                    "-kjnow", "2026-10-15T14:10:00+05:00", "-kj.transmission.lastChannel", "1"]
         kjLaunch(station)
         // The tab plays the channel at once (-kj.transmission.lastChannel; owner, 2026-11-28).

@@ -110,16 +110,22 @@ struct SearchView: View {
             ForEach(entries.prefix(Self.perRoom)) { entry in
                 row(entry.title, detail: entry.cat) { model.open(.madrassa, at: [.madrassaEntry(entry.id)]) }
             }
-            ForEach(posts.prefix(Self.perRoom)) { post in
+            // One limit for the whole section, so the rows shown match "First 8 of N".
+            ForEach(posts.prefix(max(0, Self.perRoom - entries.count))) { post in
                 row(MadrassaWritings.listTitle(post), detail: MadrassaWritings.label(post)) { model.open(.madrassa, at: [.post(post.id)]) }
             }
         }
         let words = (model.lughat.value ?? []).filter { Lughat.matches($0, settled) }
         section("Street Dictionary", count: words.count, ready: model.lughat.state == .ready) {
             ForEach(words.prefix(Self.perRoom)) { entry in
-                row(entry.word ?? entry.id, detail: [entry.lang, entry.meaning].compactMap { $0 }.joined(separator: " \u{00B7} ")) {
-                    model.open(.madrassa)
+                // Read here: the Madrassa opens on Reference and cannot be sent to one word, so no arrow.
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.word ?? entry.id).kjName().lineLimit(2)
+                    let detail = [entry.lang, entry.meaning].compactMap { $0 }.joined(separator: " \u{00B7} ")
+                    if !detail.isEmpty { Text(detail).kjSmall(faint: true).lineLimit(3) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
             }
         }
         if !notSearched.isEmpty {
@@ -135,7 +141,8 @@ struct SearchView: View {
         if model.reading.phase != .ready { out.append("Reading Room") }
         if model.films.state != .ready { out.append("Screening Room") }
         if StoreBuild.includes(.bazaar), model.bazaar.state != .ready { out.append("Bazaar") }
-        if model.madrassaPosts.state != .ready { out.append("Madrassa") }
+        if model.madrassaEntries.state != .ready { out.append("Madrassa entries") }
+        if model.madrassaPosts.state != .ready { out.append("Madrassa writings") }
         if model.lughat.state != .ready { out.append("Street Dictionary") }
         return out
     }

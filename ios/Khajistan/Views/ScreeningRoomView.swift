@@ -257,6 +257,8 @@ struct FilmScreen: View {
                     TuningLoader("Loading the Screening Room\u{2026}").frame(maxWidth: .infinity).padding(.top, 40)
                 } else if model.films.state == .locked {
                     LockedNote(subject: "This film's record")
+                } else if case .failed(let message) = model.films.state {
+                    ReadingProblem(message: message) { Task { await model.films.load() } }
                 } else {
                     Text("This film is not in the Screening Room now.").kjBody().accessibilityIdentifier("filmMissing")
                 }
@@ -337,6 +339,7 @@ struct FilmScreen: View {
                         model.tuner.stop()
                         playing = FilmPlayback(film: film, url: url, isFull: false, line: "Preview", startAt: 0)
                     }
+                    .disabled(checking)
                     .accessibilityIdentifier("filmPreview")
                 }
                 IconAction(title: "Website", symbol: "safari") { model.open(Films.pageURL(film)) }
@@ -404,6 +407,8 @@ struct FilmScreen: View {
         checking = false
         switch answer {
         case .granted(let token, let kind, let expiresAt):
+            // A preview the viewer opened while this was asked stays; the full film does not replace it.
+            guard playing == nil else { return }
             guard let url = Films.fullFilmURL(token: token) else { refusal = 0; return }
             model.tuner.stop()
             let resume = model.library.place(.film, film.handle)?.position ?? 0

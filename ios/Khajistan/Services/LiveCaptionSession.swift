@@ -207,12 +207,6 @@ final class LiveCaptionSession {
         firstAt = nil
         counted = false
         estimateAt = Date().addingTimeInterval(CaptionRules.firstLineSeconds)
-        // A stamped player can already trail its source far more than the configured
-        // live offset reports. Wait for the first cue to measure any needed correction.
-        if player.captionClock?.programDate?.timeIntervalSince1970.isFinite != true {
-            resync()
-        }
-
         tasks.append(Task { await self.start(channel, generation: gen) })
 
         tasks.append(Task { await self.tick(player, generation: gen) })
@@ -273,6 +267,13 @@ final class LiveCaptionSession {
     private func beginDelivery() {
         guard isOn, acceptedBilling, !deliveryStarted, let channel else { return }
         deliveryStarted = true
+        // A stamped player can already trail its source far more than the configured
+        // live offset reports. Wait for the first cue to measure any needed correction.
+        // The rewind waits for the server's acceptance: a refused start must not leave
+        // the viewer behind live.
+        if player?.captionClock?.programDate?.timeIntervalSince1970.isFinite != true {
+            resync()
+        }
         let gen = generation
         tasks.append(Task { await self.openSocket(channel.id, generation: gen) })
         tasks.append(Task { await self.recoverLoop(channel.id, generation: gen) })
@@ -584,6 +585,8 @@ final class LiveCaptionSession {
                 continue
             }
             guard emit(head.row, english: head.english, canAdjust: head.canAdjust) else { return }
+            // emit() can stop the session (lease expired) and clear the queue.
+            guard deliveryIsCurrent(), !waiting.isEmpty else { return }
             waiting.removeFirst()
         }
     }

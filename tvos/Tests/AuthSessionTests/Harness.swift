@@ -41,12 +41,13 @@ struct Failure: Error { let message: String }
 @MainActor func check(_ condition: @autoclosure () -> Bool, _ text: String) throws {
     if !condition() { throw Failure(message:text) }
 }
-@MainActor func waitRequest() async throws {
+// 2026-12-11: bounded for every count, so a regression that never sends the second request fails by name.
+@MainActor func waitRequest(count: Int = 1, _ scenario: String = "") async throws {
     for _ in 0..<100 {
-        if !URLSession.pending.isEmpty { return }
+        if URLSession.pending.count >= count { return }
         try await Task.sleep(for:.milliseconds(5))
     }
-    throw Failure(message:"Missing synthetic auth request")
+    throw Failure(message:"Missing synthetic auth request \(count) (have \(URLSession.pending.count)) \(scenario)")
 }
 @MainActor func store(expiresAt: Date = .distantPast) throws -> AuthStore {
     // A request a sign-out sent in the background must not be answered by the next scenario.
@@ -75,7 +76,7 @@ struct Failure: Error { let message: String }
             let auth=try store()
             let refresh=Task { try? await auth.validAccessToken() };try await waitRequest()
             let login=Task { try? await auth.signIn(email:"b@example.invalid",password:"fixture") }
-            while URLSession.pending.count < 2 { try await Task.sleep(for:.milliseconds(5)) }
+            try await waitRequest(count: 2, "login over refresh")
             // Resolve login first, then the obsolete refresh.
             URLSession.pending.swapAt(0,1);URLSession.release("b");await login.value
             URLSession.release("a",code:code);let result=await refresh.value
@@ -121,7 +122,7 @@ struct Failure: Error { let message: String }
             if replacement == "logout" { await mfa.signOut() }
             else if replacement != "none" {
                 let newer = Task { try await mfa.signIn(email:replacement+"@example.invalid",password:"fixture") }
-                while URLSession.pending.count < 2 { try await Task.sleep(for:.milliseconds(5)) }
+                try await waitRequest(count: 2, "newer MFA sign-in")
                 URLSession.pending.swapAt(0,1); URLSession.release(replacement); try await newer.value
             }
             let saved = Keychain.read("session")
@@ -172,7 +173,7 @@ struct Failure: Error { let message: String }
             await racing.signOut()
             try await waitRequest()
             let login=Task { try? await racing.signIn(email:"b@example.invalid",password:"fixture") }
-            while URLSession.pending.count < 2 { try await Task.sleep(for:.milliseconds(5)) }
+            try await waitRequest(count: 2, "sign-in during sign-out")
             if signInFirst { URLSession.pending.swapAt(0,1);URLSession.release("b");await login.value;URLSession.release("a") }
             else { URLSession.release("a");URLSession.release("b");await login.value }
             for _ in 0..<100 where URLSession.logouts.isEmpty { try await Task.sleep(for:.milliseconds(5)) }

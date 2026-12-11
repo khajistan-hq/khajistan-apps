@@ -66,6 +66,13 @@ final class ChannelChangeUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 14)
         XCTAssertNotEqual(current.label, one, "the second press, made mid-flight, moved on a second channel")
         XCTAssertNotEqual(current.label, start)
+        // Exactly two channels on: two presses back, each given time to land, return to the start.
+        // A second press handled twice would leave the player one channel on instead.
+        XCUIRemote.shared.press(.left)
+        Thread.sleep(forTimeInterval: 12)
+        XCUIRemote.shared.press(.left)
+        Thread.sleep(forTimeInterval: 12)
+        XCTAssertEqual(current.label, start, "the two presses moved exactly two channels")
     }
 
     /// Indus's first television channels in the recorded list; the walk opens the first of them.

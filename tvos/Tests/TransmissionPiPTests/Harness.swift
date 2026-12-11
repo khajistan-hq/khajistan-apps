@@ -361,10 +361,13 @@ await Task { @MainActor in
     // Pause pressed while the channel retunes, then Play before the picture comes: Play wins.
     let retune = Probe()
     retune.startPictureInPicture()
+    retune.pip.onStart?()
     retune.store.player.state = .tuning
     retune.store.player.holdsSettle = true
     retune.pip.onSetPlaying?(false)
-    _ = await waitForBoundary { retune.store.player.settling != nil }
+    let pausePending = await waitForBoundary { retune.store.player.settling != nil }
+    print("\(pausePending ? "PASS" : "FAIL") the Pause is waiting for the retune before Play is sent")
+    if !pausePending { failures += 1 }
     retune.pip.onSetPlaying?(true)
     retune.store.player.state = .playing
     retune.store.player.settling?.resume()

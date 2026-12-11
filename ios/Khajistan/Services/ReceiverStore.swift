@@ -32,6 +32,8 @@ final class ReceiverStore {
 
     @ObservationIgnored private var extendedShapes: RegionShapes?
     @ObservationIgnored private var controls = Controls.empty
+    @ObservationIgnored private var lastDenylist: Denylist?
+    @ObservationIgnored private var lastOffAir: OffAir?
     @ObservationIgnored private var controlsFetchedAt: Date?
     @ObservationIgnored private var indexFetchedAt: Date?
     @ObservationIgnored private var shards: [String: [Channel]] = [:]
@@ -195,6 +197,7 @@ final class ReceiverStore {
         // and a failed first read listed nothing.
         if index != nil { dialID += 1 }
         controls = .empty
+        lastDenylist = nil; lastOffAir = nil
         controlsFetchedAt = nil
     }
 
@@ -280,6 +283,7 @@ final class ReceiverStore {
         indexFetchedAt = nil
         signInNote = nil
         controls = .empty
+        lastDenylist = nil; lastOffAir = nil
         controlsFetchedAt = nil
         shards.removeAll()
         return wasWhole
@@ -422,7 +426,12 @@ final class ReceiverStore {
         guard !Task.isCancelled, started == generation else { return }
         // A stale health file is ignored as a missing one is: it would withdraw channels on old news.
         let fresh = graded.flatMap { $0.isFresh(at: Date()) ? $0 : nil }
-        controls = Controls(denylist: denied, offAir: suspects, health: fresh)
+        if let denied { lastDenylist = denied }
+        if let suspects { lastOffAir = suspects }
+        // A failed fetch keeps the last good denylist and off-air list: the denylist is the
+        // takedown switch, and one lost request must not list a withdrawn channel again.
+        // A failed health fetch is still treated as absent (old news withdraws channels).
+        controls = Controls(denylist: lastDenylist, offAir: lastOffAir, health: fresh)
         if denied != nil || suspects != nil || graded != nil { controlsFetchedAt = Date() }
     }
 

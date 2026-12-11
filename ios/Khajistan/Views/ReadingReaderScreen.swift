@@ -45,6 +45,8 @@ struct ReadingReaderScreen: View {
     @State private var zoomed = false
     @State private var flags: [String: [String]] = [:]
     @State private var revealed = false
+    /// False until the page map and the issue's warnings are in: no page is shown before then.
+    @State private var opened = false
     /// The first page this viewer was refused for want of an account or a pass.
     @State private var blockedFrom: Int?
     @State private var showSignIn = false
@@ -405,7 +407,7 @@ struct ReadingReaderScreen: View {
                 Text(RRSensitive.sentence(found)).kjBody()
                 Button(kicker: "Show the page") {
                     revealed = true
-                    show(position)
+                    show(position, alone: single)
                 }
                 .accessibilityIdentifier("rrReveal")
             }
@@ -484,7 +486,7 @@ struct ReadingReaderScreen: View {
         case .unavailable:
             panel {
                 Text("The page could not be fetched.").kjName(KJType.title)
-                Button(kicker: "Try again") { show(position) }.accessibilityIdentifier("rrRetryPage")
+                Button(kicker: "Try again") { show(position, alone: single) }.accessibilityIdentifier("rrRetryPage")
             }
         case .page:
             EmptyView()
@@ -501,6 +503,7 @@ struct ReadingReaderScreen: View {
         pages = max(resolved.pages, 1)
         map = resolved.map
         flags = await own.merging(await card) { first, _ in first }
+        opened = true
         show(page)
     }
 
@@ -517,6 +520,7 @@ struct ReadingReaderScreen: View {
         revealed = false
         jumpedFrom = nil
         phase = .loading
+        opened = false
         await open(at: 1)
     }
 
@@ -533,6 +537,7 @@ struct ReadingReaderScreen: View {
     /// Shows a page, or the spread it sits on. `alone` keeps a facing page that could not join its
     /// spread on its own, so its refusal or curtain is what is read.
     private func show(_ target: Int, alone: Bool = false) {
+        guard opened else { return }
         loadTask?.cancel()
         shownUntil = nil
         companionTask?.cancel()
@@ -686,6 +691,7 @@ struct ReadingReaderScreen: View {
                     loadTask?.cancel()
                     companionTask?.cancel()
                     shown = nil
+                    shownUntil = nil
                     companion = nil
                     phase = .end
                 }
@@ -729,7 +735,7 @@ struct ReadingReaderScreen: View {
 
     private func retryAfterSignIn() {
         blockedFrom = nil
-        show(position)
+        show(position, alone: single)
     }
 
     private func close() {

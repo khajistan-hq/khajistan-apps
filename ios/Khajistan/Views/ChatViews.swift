@@ -169,7 +169,7 @@ struct ChatRoomView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if let feed, feed.hasOlder, !shown.isEmpty {
+                    if let feed, feed.hasOlder {
                         Button {
                             Task { await feed.loadOlder() }
                         } label: {
@@ -182,7 +182,7 @@ struct ChatRoomView: View {
                     if let error = feed?.error {
                         Text(error).kjSmall(faint: true)
                     } else if shown.isEmpty {
-                        Text("No lines in the last 48 hours.").kjSmall(faint: true)
+                        Text(feed?.lines.isEmpty == false ? "All loaded lines are from people you ignore." : "No lines in the last 48 hours.").kjSmall(faint: true)
                     }
                     ForEach(shown) { line in
                         let media = ChatMedia.of(line)

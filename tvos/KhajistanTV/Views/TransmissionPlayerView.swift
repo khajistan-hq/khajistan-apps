@@ -195,7 +195,7 @@ struct TransmissionPlayerView: View {
                 return
             }
             // On the way out the guide comes up full screen first; Back from it leaves.
-            if Self.wayGuide, guideOffered {
+            if Self.wayGuide, guideOffered, holdsFocus {
                 openGuide()
                 guideLeaves = guideGrid != nil
                 if guideLeaves { return }
@@ -224,7 +224,9 @@ struct TransmissionPlayerView: View {
         .onChange(of: isOnAir) { _, onAir in if !onAir { armed = nil } }
         .onChange(of: store.player.state) { wake(); showNumberWhenTuned() }
         // The last channel's number goes at once: it must not sit over the next one.
-        .onChange(of: store.channelNumber) {
+        .onChange(of: store.channelNumber) { _, number in
+            // The viewer changed channel before the guide could open: it is no longer owed.
+            if number != channel { guideOwed = false }
             openOwedGuide()
             plateTask?.cancel()
             plateChannel = nil
@@ -670,6 +672,7 @@ struct TransmissionPlayerView: View {
     /// works the control, both at once. On the picture one click is the next channel and two a
     /// random channel, so a lone click waits `ClickTally.window` for a second one.
     private func selectOnSurface() {
+        guideOwed = false
         if let guideGrid {
             selectInGuide(guideGrid)
             return
@@ -988,7 +991,10 @@ struct TransmissionPlayerView: View {
     /// The guide the tab asked for, once it can open and the store holds the chosen channel (it
     /// opens lit on the store's channel; before the tune that is the last one, or none).
     private func openOwedGuide() {
-        guard guideOwed, guideOffered, store.channelNumber == channel, !gone else { return }
+        guard guideOwed, guideGrid == nil, guideOffered, store.channelNumber == channel, !gone else { return }
+        // A failed tune or a sign-in card is the screen's answer: the guide does not come over it
+        // (Select would work that card's button), and is not kept for later.
+        guard holdsFocus else { guideOwed = false; return }
         guideOwed = false
         openGuide()
         guideLeaves = guideGrid != nil
@@ -1169,6 +1175,7 @@ struct TransmissionPlayerView: View {
     /// Up and down switch channel behind the pigeon. While a change is under way they skip it; one
     /// made while the sign-on flies switches under that bird.
     private func move(_ direction: MoveCommandDirection) {
+        guideOwed = false
         wake()
         // Inside the guide the remote walks the grid: channels up and down, programmes across.
         if let guideGrid {
@@ -1348,6 +1355,7 @@ struct TransmissionPlayerView: View {
 
     private func leave() {
         left = true
+        guideOwed = false
         // A click still inside its wait changes no channel on a screen that has gone.
         clicks.cancel()
         plateTask?.cancel()

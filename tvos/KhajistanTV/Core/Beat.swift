@@ -27,8 +27,9 @@ enum Reverence {
         if reverent == true || visualiser == false { return true }
         if genres?.contains("faith") == true { return true }   // a station the registry files as faith
         return [name, nativeName, broadcaster].compactMap { $0 }.filter { !$0.isEmpty }.contains { value in
-            let whole = NSRange(value.startIndex..., in: value)
-            if latin.firstMatch(in: value, range: whole) != nil { return true }
+            // Fold Latin diacritics so "Qurʾān" reads as "Quran" (CodeRabbit, 2026-12-11).
+            let folded = value.folding(options: .diacriticInsensitive, locale: nil)
+            if latin.firstMatch(in: folded, range: NSRange(folded.startIndex..., in: folded)) != nil { return true }
             // The site strips U+064B–U+0670 (harakat, the superscript alef) and the tatweel.
             var scalars = String.UnicodeScalarView()
             scalars.append(contentsOf: value.unicodeScalars.filter {
@@ -97,9 +98,6 @@ struct BeatTracker {
 
     /// One new analyser spectrum (getByteFrequencyData's bytes) at `now`.
     mutating func feed(_ spectrum: [UInt8], at now: Double) {
-        // A clock that ran back more than a second is a new signal (a seek, a handover): start
-        // again. A frame a few milliseconds behind the last is only late, and is read as it is.
-        if let last, now < last - 1000 { self = BeatTracker() }
         let dt = stepTime(now)
         let n = spectrum.count * 3 / 4
         var sum = 0.0, same = true
@@ -198,6 +196,10 @@ struct BeatTracker {
     }
 
     private mutating func stepTime(_ now: Double) -> Double {
+        // A clock that ran back more than a second is a new signal (a seek, a handover): start
+        // again. A frame a few milliseconds behind the last is only late, and is read as it is.
+        // Checked here so advance(to:) sees a seek too (CodeRabbit, 2026-12-11).
+        if let last, now < last - 1000 { self = BeatTracker() }
         let dt = last.map { min(0.1, (now - $0) / 1000) } ?? 0.016
         last = now
         return max(0, dt)

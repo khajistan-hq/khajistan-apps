@@ -821,9 +821,10 @@ struct TransmissionPlayerView: View {
 
     /// Every channel down the side and three half hours across, the tuned channel lit at now.
     private func openGuide() {
-        // Any guide opened pays the entry guide's debt (a VoiceOver Guide action included).
-        guideOwed = false
         guard guideOffered, guideGrid == nil else { return }
+        // A guide that opens (Down, the strip's Guide, VoiceOver) pays the entry guide's debt; one
+        // refused under the sign-on cover does not.
+        guideOwed = false
         hideTask?.cancel()
         armed = nil
         let now = TransmissionStore.now()

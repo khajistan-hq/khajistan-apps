@@ -317,13 +317,15 @@ final class ReceiverStore {
     /// Region downloads under way, by shard key, so a second ask waits on the first.
     @ObservationIgnored private var inFlight: [String: Task<[Channel], Error>] = [:]
 
-    /// What `channels` would answer, when it can answer without waiting: the region is held, the
-    /// dial is read for this password and the controls are fresh. The guide turns to a held region
-    /// in the same frame; `await channels` always yields first, and the rows blinked to Loading.
+    /// The region's list as held, when it can be shown without waiting: the dial is read for this
+    /// password and the region is held, or has no file at all (`[]`, as `channels` answers). The
+    /// guide turns to it in the same frame; `await channels` always yields first, and the rows
+    /// blinked to Loading. Filtered by the controls held, which may be older than `staleAfter`:
+    /// the caller still awaits `channels`, which reads them again, and shows any difference.
     func heldChannels(regionId: String, cameras: Bool) -> [Channel]? {
-        guard index != nil, previewPassword() == dialPassword,
-              let at = controlsFetchedAt, Date().timeIntervalSince(at) < Self.staleAfter,
-              let raw = shards[cameras ? regionId + "-camera" : regionId] else { return nil }
+        guard let index, previewPassword() == dialPassword else { return nil }
+        if (cameras ? index.cameraURL(regionId: regionId) : index.shardURL(regionId: regionId)) == nil { return [] }
+        guard let raw = shards[cameras ? regionId + "-camera" : regionId] else { return nil }
         return ReceiverRules.eligible(raw, controls: controls)
     }
 

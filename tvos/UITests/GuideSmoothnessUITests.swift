@@ -2,7 +2,9 @@ import XCTest
 
 /// The Receiver guide under the remote, for measuring: opens an Indus television channel, opens
 /// the guide with Down, then walks it the way a viewer does (quick presses down and up, a region
-/// turn each way, a still minute) with the frame meter on. Screenshots at each step.
+/// turn each way, Menu and Down again, a still moment) with the frame meter on, and screenshots at
+/// each step. A one-frame blink is below what a screenshot can catch: the proof for those is a
+/// recording of this walk read frame by frame (PR notes).
 final class GuideSmoothnessUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
@@ -32,8 +34,12 @@ final class GuideSmoothnessUITests: XCTestCase {
             kjScreenshot("smooth-\(name)", app: app)
         }
         kjPause(2); mark("open")
+        let lit = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'guide-' AND selected == true")).firstMatch
+        XCTAssertTrue(lit.exists, "a row is lit when the guide opens")
+        let opened = lit.identifier
         for _ in 0..<8 { XCUIRemote.shared.press(.down); kjPause(0.25) }
         kjPause(1); mark("down8")
+        XCTAssertTrue(lit.exists && lit.identifier != opened, "Down moves the lit row: \(opened) → \(lit.exists ? lit.identifier : "none")")
         for _ in 0..<4 { XCUIRemote.shared.press(.up); kjPause(0.25) }
         kjPause(1); mark("up4")
         XCUIRemote.shared.press(.right); kjPause(0.3); mark("right-0.3s")
@@ -44,13 +50,11 @@ final class GuideSmoothnessUITests: XCTestCase {
         XCTAssertFalse(guide.exists, "Menu closes the guide")
         XCUIRemote.shared.press(.down); kjPause(2); mark("reopened")
         XCTAssertTrue(guide.exists, "Down opens it again")
-        let lit = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'guide-' AND selected == true")).firstMatch
-        let before = lit.exists ? lit.identifier : "-"
-        kjPause(65); mark("idle65")
-        let after = lit.exists ? lit.identifier : "-"
-        print("KJGUIDE lit before=\(before) after=\(after)")
+        XCTAssertTrue(lit.exists, "a row is lit after the guide opens again")
+        let before = lit.identifier
+        kjPause(5); mark("still")
         XCTAssertTrue(guide.exists, "the guide stays open while nothing is pressed")
-        XCTAssertEqual(before, after, "the lit row does not move by itself")
+        XCTAssertTrue(lit.exists && lit.identifier == before, "the lit row does not move by itself")
         XCUIRemote.shared.press(.select); kjPause(4); mark("picked")
     }
 }

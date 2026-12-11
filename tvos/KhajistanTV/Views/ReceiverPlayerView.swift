@@ -663,25 +663,36 @@ struct ReceiverPlayerView: View {
         let medium = (destination ?? current).mediaType
         guideRegion = target.id
         guideLoad?.cancel()
-        prefetchGuide(around: target.id)
+        let cameras = medium == "camera"
         // A region already read turns in the same frame: no Loading between two full lists.
-        if let held = model.receiver.heldChannels(regionId: target.id, cameras: medium == "camera") {
-            return showGuideList(held.filter { $0.mediaType == medium })
+        let held = model.receiver.heldChannels(regionId: target.id, cameras: cameras)
+        if let held {
+            showGuideList(held.filter { $0.mediaType == medium })
+        } else {
+            guideList = []
+            guideRow = 0
+            guideLoading = true
         }
-        guideList = []
-        guideRow = 0
-        guideLoading = true
+        // Read either way: the held list was filtered by controls that may be stale, and the answer
+        // replaces it only where it differs, keeping the lit channel lit.
         guideLoad = Task {
-            let channels = (try? await model.receiver.channels(regionId: target.id, cameras: medium == "camera")) ?? []
+            let answer = try? await model.receiver.channels(regionId: target.id, cameras: cameras)
             guard !Task.isCancelled, guideRow != nil, guideRegion == target.id else { return }
-            showGuideList(channels.filter { $0.mediaType == medium })
+            // A failed read never blanks a list already on screen.
+            if answer == nil, held != nil { return }
+            let fresh = (answer ?? []).filter { $0.mediaType == medium }
+            if held != nil, fresh.map(\.id) == guideList.map(\.id) { return }
+            let lit = held == nil ? nil : guideRow.flatMap { guideList.indices.contains($0) ? guideList[$0].id : nil }
+            showGuideList(fresh, lit: lit)
         }
+        prefetchGuide(around: target.id)
     }
 
-    /// A region's rows on screen, lit on the channel playing when the region carries it.
-    private func showGuideList(_ channels: [Channel]) {
+    /// A region's rows on screen, lit on `lit` when given and still listed, else on the channel
+    /// playing when the region carries it.
+    private func showGuideList(_ channels: [Channel], lit: String? = nil) {
         guideList = channels
-        guideRow = channels.firstIndex { $0.id == (destination ?? current).id } ?? 0
+        guideRow = channels.firstIndex { $0.id == lit } ?? channels.firstIndex { $0.id == (destination ?? current).id } ?? 0
         guideLoading = false
     }
 

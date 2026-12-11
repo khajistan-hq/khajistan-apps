@@ -138,10 +138,15 @@ struct PhoneSignInPanel: View {
         phase = .showing(start, until: until)
         var interval = max(start.interval, 2)
         while !Task.isCancelled, Date() < until {
-            try? await Task.sleep(for: .seconds(interval))
+            // No longer than the code has left, and no ask once it has run out (2026-12-11).
+            try? await Task.sleep(for: .seconds(min(Double(interval), max(0, until.timeIntervalSinceNow))))
             guard !Task.isCancelled else { return }
-            // A failed ask (the network, a server fault) is asked again at the next turn.
-            guard let (data, response) = try? await URLSession.shared.data(for: TVSignIn.pollRequest(deviceCode: start.device_code)),
+            guard Date() < until else { break }
+            // A failed ask (the network, a server fault) is asked again at the next turn. A stalled
+            // one is cut at ten seconds, so the countdown's end is never held up behind it.
+            var poll = TVSignIn.pollRequest(deviceCode: start.device_code)
+            poll.timeoutInterval = 10
+            guard let (data, response) = try? await URLSession.shared.data(for: poll),
                   (response as? HTTPURLResponse)?.statusCode == 200, let answer = TVSignIn.poll(from: data) else { continue }
             switch answer {
             case .pending: continue

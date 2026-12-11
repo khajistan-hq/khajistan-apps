@@ -32,6 +32,27 @@ private struct PigeonFrames: UIViewRepresentable {
     let pixels: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// What the mounted view holds, so a later update can change its motion or its size
+    /// (2026-12-11: Reduce Motion turned on or off, or `pixels` changing, left the first picture).
+    @MainActor final class Coordinator {
+        var images: [UIImage] = []
+        var duration: TimeInterval = 0
+        var pixels = 0
+        var still = false
+        /// Which of the two the view shows now; nil until frames land.
+        var shownStill: Bool?
+
+        func apply(to view: UIImageView) {
+            guard let first = images.first, shownStill != still else { return }
+            shownStill = still
+            view.image = still ? first : UIImage.animatedImage(with: images, duration: duration)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    private var stillNow: Bool { reduceMotion || UIAccessibility.isReduceMotionEnabled }
+
     func makeUIView(context: Context) -> UIImageView {
         let view = UIImageView()
         view.contentMode = .scaleAspectFit
@@ -41,19 +62,30 @@ private struct PigeonFrames: UIViewRepresentable {
         view.setContentHuggingPriority(.defaultLow, for: .vertical)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        Task { @MainActor in
-            let frames = await PigeonFrameCache.shared.frames(pixels: pixels)
-            guard let first = frames.images.first else { return }
-            if reduceMotion || UIAccessibility.isReduceMotionEnabled {
-                view.image = first
-            } else {
-                view.image = UIImage.animatedImage(with: frames.images, duration: frames.duration)
-            }
-        }
+        context.coordinator.still = stillNow
+        load(into: view, context.coordinator)
         return view
     }
 
-    func updateUIView(_ view: UIImageView, context: Context) {}
+    private func load(into view: UIImageView, _ coordinator: Coordinator) {
+        let wanted = pixels
+        coordinator.pixels = wanted
+        Task { @MainActor in
+            let frames = await PigeonFrameCache.shared.frames(pixels: wanted)
+            // A newer size has been asked for since: its answer is the one to show.
+            guard wanted == coordinator.pixels, !frames.images.isEmpty else { return }
+            coordinator.images = frames.images
+            coordinator.duration = frames.duration
+            coordinator.shownStill = nil
+            coordinator.apply(to: view)
+        }
+    }
+
+    func updateUIView(_ view: UIImageView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.still = stillNow
+        if pixels != coordinator.pixels { load(into: view, coordinator) } else { coordinator.apply(to: view) }
+    }
 
     /// The size it is given, never the picture's own: a UIImageView reports its image's size and
     /// drew the 72pt mark at the frames' pixel size over the wordmark.

@@ -15,6 +15,8 @@ final class AppModel {
     private(set) var skin: Skin
     /// The root screen on show. The launch argument `-kjtab <name>` picks the one a UI test starts on.
     var section: Section
+    /// The chat room a Home card chose; Chat opens on it and clears it (2026-12-11).
+    var chatRoomSlug: String?
     let auth: AuthStore
     let receiver: ReceiverStore
     var surfHistory = SurfHistory()

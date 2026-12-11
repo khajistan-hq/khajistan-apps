@@ -53,7 +53,8 @@ struct DancerLayer<Behind: View>: View {
             }
         }
         .onChange(of: signal.map(ObjectIdentifier.init), initial: true) {
-            scope.connect(signal, wall: CACurrentMediaTime() * 1000)
+            // Reduce Motion cuts him at once (2026-12-11); only a lost tap sends him off by an exit.
+            scope.connect(signal, wall: CACurrentMediaTime() * 1000, cut: reduceMotion)
         }
     }
 }
@@ -99,6 +100,8 @@ final class DancerScope {
     @ObservationIgnored private var heard = false
     @ObservationIgnored private var leaving = false
     @ObservationIgnored private var audioNow: Double?
+    /// The stamp of the last spectrum read, which `audioNow` leaves behind once the tracker advances.
+    @ObservationIgnored private var lastSpectrum: Double?
     /// The player's clock less the last spectrum's stamp: how far the dancer is behind the sound.
     @ObservationIgnored private var lag = 0.0
     @ObservationIgnored private var paintTimes: [Double] = []
@@ -108,14 +111,17 @@ final class DancerScope {
 
     /// A new signal, or none. A new one starts the stage empty (an exit still running is cut, as
     /// on the site); losing the signal sends a dancer who is on off by an exit.
-    func connect(_ new: SignalTap?, wall: Double) {
+    func connect(_ new: SignalTap?, wall: Double, cut: Bool = false) {
         guard new !== signal else { return }
         if new != nil {
             tracker = BeatTracker()
             stage.reset()
             seq = 0
             spectrum = [UInt8](repeating: 0, count: SignalTap.bins)
-            rms = 0; level = 0; heard = false; leaving = false; audioNow = nil
+            rms = 0; level = 0; heard = false; leaving = false; audioNow = nil; lastSpectrum = nil
+        } else if cut {
+            stage.reset()
+            leaving = false
         } else {
             leaving = stage.leave(now: wall)
         }
@@ -142,8 +148,9 @@ final class DancerScope {
             spectrum = f.spectrum
             rms = f.rms
             audioNow = time
+            lastSpectrum = time
         }
-        if let playTime, let now = audioNow { lag = playTime - now }
+        if let playTime, let now = lastSpectrum { lag = playTime - now }
         if frames.isEmpty, let playTime, let now = audioNow, playTime > now {
             tracker.advance(to: playTime)
             audioNow = playTime

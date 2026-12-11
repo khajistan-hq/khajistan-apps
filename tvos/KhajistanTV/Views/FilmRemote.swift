@@ -131,7 +131,8 @@ final class RemoteHold {
 
     private func pressed(_ down: Bool, x: Float, from source: ObjectIdentifier) {
         // A second remote's release does not end the hold the first one is making.
-        if !down, let owner, owner != source { return }
+        // Nor does its press take the hold over: only the remote that owns it may end it (2026-12-11).
+        if let owner, owner != source { return }
         timer?.cancel()
         timer = nil
         guard down else {

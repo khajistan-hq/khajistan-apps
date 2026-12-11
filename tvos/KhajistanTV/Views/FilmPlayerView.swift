@@ -385,7 +385,10 @@ struct FilmPlayerView: View {
         // from. Once the film has played there is no such seek, and a lit Pause pauses.
         case .tuning: if fullPlayed { controller.pause() }
         // After the full film ends, Play plays it again from the start.
-        case .idle, .failed: if full == nil { playPreview() } else { Task { await watchFull() } }
+        // Not while the access answer is awaited: a film opened full has no preview to start (2026-12-11).
+        case .idle, .failed:
+            if checking { return }
+            if full == nil { playPreview() } else { Task { await watchFull() } }
         }
     }
 
@@ -789,9 +792,11 @@ struct FilmPlayerView: View {
         if scrub == nil {
             // A small touch is a rest of the thumb, not a swipe.
             guard abs(points) > 40 else { return }
+            // From the player's own clock, as a skip reads it, not the half-second poll (2026-12-11).
+            let start = here
             let wasPlaying = controller.state != .paused
             if wasPlaying { controller.pause() }
-            scrub = (position, wasPlaying, position)
+            scrub = (start, wasPlaying, start)
         }
         guard let current = scrub else { return }
         let base = swipeBase ?? current.from

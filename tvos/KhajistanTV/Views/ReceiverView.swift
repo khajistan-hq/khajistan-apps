@@ -229,8 +229,11 @@ struct ReceiverView: View {
             // under the welcome: it waits for the welcome to close, or focus is lost under it.
             .task(id: model.welcomeOnScreen) {
                 guard !model.welcomeOnScreen, !model.surfFocusedOnce, model.receiverPath.isEmpty else { return }
+                // 2026-12-11: the flag is taken after the wait, and only if the front is still
+                // showing: a cancelled wait used to spend the launch focus on a hidden button.
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                guard !model.welcomeOnScreen, model.receiverPath.isEmpty else { return }
                 model.surfFocusedOnce = true
-                try? await Task.sleep(for: .milliseconds(300))
                 surfFocused = true
             }
             .accessibilityIdentifier("shuffle")
@@ -344,14 +347,15 @@ struct ReceiverView: View {
             let map = await Task.detached(priority: .userInitiated) {
                 RegionMapRules.compose(core: shapes.core, extended: shapes.extended, index: index, showExtensions: extended)
             }.value
-            if Task.isCancelled { return }
+            // 2026-12-11: a retry is not the keyed task; an answer for the other switch is not shown.
+            if Task.isCancelled || extended != model.extendedAtlas { return }
             if let map {
                 composed = map
             } else {
                 mapError = "The receiver sent a map that could not be read."
             }
         } catch {
-            if Task.isCancelled { return }
+            if Task.isCancelled || extended != model.extendedAtlas { return }
             mapError = error.localizedDescription
         }
     }
@@ -545,6 +549,9 @@ private struct ThemeRow: View {
     /// same for radio").
     @AppStorage(ShuffleMedium.key) private var mediumRaw = ShuffleMedium.all.rawValue
     @State private var rows: [Row] = []
+    /// The atlas scope `rows` was read for (2026-12-11): after the switch moves, a row from the
+    /// other scope is not played until the new rows arrive.
+    @State private var rowsScope: ShuffleScope?
     @State private var playing: Pick?
     /// Focus coming into the row lands on the theme last focused (Back from the player: the one
     /// pressed), or on News the first time, not on whichever sits under the control it came from.
@@ -604,6 +611,7 @@ private struct ThemeRow: View {
     private func play(_ row: Row) {
         // The rows on screen may still be the last medium's while the new one loads: only the
         // medium picked now is played (TV picked, no radio).
+        guard rowsScope == (model.extendedAtlas ? .everywhere : .main) else { return }
         let medium = ShuffleMedium.stored(mediumRaw)
         let list = row.channels.filter { medium.includes($0.mediaType) }
         guard let channel = list.randomElement() else { return }
@@ -626,6 +634,7 @@ private struct ThemeRow: View {
             for await (id, list) in group { lists[id] = list }
         }
         guard !Task.isCancelled else { return }
+        rowsScope = scope
         let medium = ShuffleMedium.stored(mediumRaw)
         let channels = ids.flatMap { lists[$0] ?? [] }.filter { medium.includes($0.mediaType) }
         rows = Self.kinds.compactMap { kind in

@@ -593,9 +593,11 @@ struct PlayerStrip: View {
     @Environment(\.palette) private var palette
 
     /// Whether the first strongly directional letter is Arabic-script (Arabic, Persian, Urdu).
+    /// 2026-12-11: the presentation-form range stops short of U+FE00-FE2F, the variation selectors
+    /// and combining marks that follow an emoji, which are not letters of either direction.
     static func isRightToLeft(_ text: String) -> Bool {
         for scalar in text.unicodeScalars {
-            if (0x0590...0x08FF).contains(scalar.value) || (0xFB1D...0xFEFF).contains(scalar.value) { return true }
+            if (0x0590...0x08FF).contains(scalar.value) || (0xFB1D...0xFDFF).contains(scalar.value) || (0xFE70...0xFEFF).contains(scalar.value) { return true }
             if CharacterSet.letters.contains(scalar) { return false }
         }
         return false
@@ -897,6 +899,15 @@ private final class GroomingLoop {
         if let url = Bundle.main.url(forResource: "tuning-pigeon", withExtension: "mov") {
             looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
         }
+        // 2026-12-11: Reduce Motion switched on or off while a loader is up stops or resumes the bird.
+        NotificationCenter.default.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.motionChanged() }
+        }
+    }
+
+    private func motionChanged() {
+        if UIAccessibility.isReduceMotionEnabled { player.pause() } else if watchers > 0 { player.play() }
     }
 
     func retain() {

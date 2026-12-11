@@ -18,7 +18,8 @@ enum SupabaseRoute { static let base = URL(string: "https://caption-test.invalid
     func releaseTokens() { let held = tokenWaiters; tokenWaiters = []; held.forEach { $0.resume() } }
     func validAccessToken() async throws -> String {
         if stallTokens { await withCheckedContinuation { tokenWaiters.append($0) } }
-        return "synthetic-test-token"
+        // One token per account, so a test can tell whose token a request carried.
+        return "synthetic-token-account-\(accessGeneration)"
     }
 }
 
@@ -96,6 +97,8 @@ enum SupabaseRoute { static let base = URL(string: "https://caption-test.invalid
     var sockets: [URLSessionWebSocketTask] = []
     var requests: [String] = []
     var demandActions: [String] = []
+    /// The Authorization header each demand carried, beside its action.
+    var demandTokens: [(action: String, auth: String)] = []
     var billingMode: String? = "enforced"
     var demandAllowed: Bool? = true
     var leaseSeconds: Double = 120
@@ -118,7 +121,10 @@ enum SupabaseRoute { static let base = URL(string: "https://caption-test.invalid
         var status = 200
         if url.path.contains("request-captions") {
             let sent = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
-            if let action = sent["action"] as? String { demandActions.append(action) }
+            if let action = sent["action"] as? String {
+                demandActions.append(action)
+                demandTokens.append((action, request.value(forHTTPHeaderField: "Authorization") ?? ""))
+            }
             body = ["allowed": demandAllowed as Any? ?? NSNull(), "billing_mode": billingMode as Any? ?? NSNull(), "unlimited": true,
                     "session_id": sent["session_id"] ?? NSNull(),
                     "lease_expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(leaseSeconds)),
@@ -372,7 +378,12 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
         f.auth.changeAccount()
         try check(!f.service.isOn && f.service.text == nil && f.service.sentenceStatus == nil, "account change synchronously clears captions")
         try await Task.sleep(for: .milliseconds(150))
-        try check(f.network.demandActions.filter { $0 == "stop" }.count == stopCount, "old stop never borrows new account token")
+        // The old account's demand is released with the token that registered it (owner 2026-12-11),
+        // and no request ever carries the new account's token for it.
+        let stops = f.network.demandTokens.filter { $0.action == "stop" }
+        try check(stops.count == stopCount + 1, "account change releases the old demand once")
+        try check(stops.last?.auth.contains("account-0") == true, "the release carries the old account's token")
+        try check(!f.network.demandTokens.contains { $0.auth.contains("account-1") }, "old stop never borrows new account token")
         let g = try Fixture(); defer { g.finish() }; g.auth.stallTokens = true; g.service.toggle()
         try await eventually("token wait started") { !g.auth.tokenWaiters.isEmpty }
         g.auth.changeAccount();g.auth.releaseTokens()

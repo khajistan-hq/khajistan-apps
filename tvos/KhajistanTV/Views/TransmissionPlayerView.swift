@@ -255,7 +255,8 @@ struct TransmissionPlayerView: View {
         screen
         .task {
             guideOwed = opensGuide && Self.wayGuide
-            openOwedGuide()
+            // At once only when no sign-on is to come: the sign-on's cover is drawn over the guide.
+            if model.clips.signOnPlayed { openOwedGuide() }
             await start()
             openOwedGuide()
         }
@@ -1177,7 +1178,8 @@ struct TransmissionPlayerView: View {
     /// Up and down switch channel behind the pigeon. While a change is under way they skip it; one
     /// made while the sign-on flies switches under that bird.
     private func move(_ direction: MoveCommandDirection) {
-        guideOwed = false
+        // Not here: Up and Down change no channel, and a channel change drops the owed guide
+        // through the store's channel number.
         wake()
         // Inside the guide the remote walks the grid: channels up and down, programmes across.
         if let guideGrid {

@@ -229,7 +229,7 @@ let revoked = Probe()
 revoked.startPictureInPicture()
 revoked.pip.onStart?()
 let generation = revoked.store.generation
-let watches = [revoked.store.offAirWatch!, revoked.store.slotWatch!, revoked.store.refusalWatch!]
+let watches = [revoked.store.offAirWatch!, revoked.store.slotWatch!, revoked.store.refusalWatch!, revoked.store.cueWatch!]
 revoked.model.auth.revokeAccess()
 let revokedCleanly = revoked.model.transmissionPiP == nil && revoked.pip.stopped
     && revoked.store.player.state == .idle && revoked.store.signed.isEmpty

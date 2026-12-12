@@ -102,6 +102,8 @@ enum SupabaseRoute { static let base = URL(string: "https://caption-test.invalid
     var billingMode: String? = "enforced"
     var demandAllowed: Bool? = true
     var leaseSeconds: Double = 120
+    /// nil answers "unlimited"; a figure answers that many seconds left.
+    var remainingSeconds: Double?
     var wireFailure: (Int, String, String)?
     var wireColumns: [String] = []
     var stallOmitted = false
@@ -125,7 +127,8 @@ enum SupabaseRoute { static let base = URL(string: "https://caption-test.invalid
                 demandActions.append(action)
                 demandTokens.append((action, request.value(forHTTPHeaderField: "Authorization") ?? ""))
             }
-            body = ["allowed": demandAllowed as Any? ?? NSNull(), "billing_mode": billingMode as Any? ?? NSNull(), "unlimited": true,
+            body = ["allowed": demandAllowed as Any? ?? NSNull(), "billing_mode": billingMode as Any? ?? NSNull(), "unlimited": remainingSeconds == nil,
+                    "remaining_seconds": remainingSeconds as Any? ?? NSNull(),
                     "session_id": sent["session_id"] ?? NSNull(),
                     "lease_expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(leaseSeconds)),
                     "heartbeat_seconds": 60]
@@ -242,8 +245,9 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
     let service: LiveCaptionSession
     let suite = "khajistan.caption-session.test." + UUID().uuidString
     let auth: AuthStore
-    init() throws {
+    init(remaining: Double? = nil) throws {
         network = Network(); Network.current = network
+        network.remainingSeconds = remaining
         player = PlayerController()
         auth = AuthStore()
         service = LiveCaptionSession(auth: auth, defaults: UserDefaults(suiteName: suite)!)
@@ -272,6 +276,7 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
             ("Sentence translation deadline cannot revive expired speech", sentenceDeadline),
             ("Sentence billing mode must authorize delivery", sentenceBilling),
             ("Sentence account change clears plates and fences suspended auth", sentenceAccount),
+            ("balance is read while captions are off", balanceWhileOff),
             ("Sentence recovery fallback recognizes only missing column", sentenceRecovery),
             ("Sentence ledger bounds and timeline labels", sentenceLedgerRules),
             ("Sentence lease expiry clears plate and late UPDATE", sentenceLease),
@@ -369,6 +374,13 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
         let f = try Fixture(); defer { f.finish() }; f.network.demandAllowed = nil
         f.service.toggle(); try await Task.sleep(for: .milliseconds(180))
         try check(f.network.sockets.isEmpty && f.network.recoveryRequests == 0, "missing positive authorization cannot read wire")
+    }
+    @MainActor static func balanceWhileOff() async throws {
+        // attach() stops any old session before asking the balance, so the read must not need one.
+        let f = try Fixture(remaining: 5400); defer { f.finish() }
+        try await eventually("off-state label shows the balance") { f.service.label == CaptionRules.label(on: false, balance: 5400) }
+        try check(f.network.demandActions.contains("balance") && !f.service.isOn, "a balance read leaves captions off")
+        try check(!f.network.demandActions.contains("stop"), "a balance read registers no demand to release")
     }
     @MainActor static func sentenceAccount() async throws {
         let f = try Fixture(); defer { f.finish() }; try await f.start()

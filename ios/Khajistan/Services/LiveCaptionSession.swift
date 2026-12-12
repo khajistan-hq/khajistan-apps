@@ -329,12 +329,14 @@ final class LiveCaptionSession {
         guard let channel else { return nil }
         let gen = generation
         let session = billingSession
-        let access = sessionAccessGeneration
         // The demand belongs to the account that turned captions on: never ask for it with another's token.
+        // A balance read has no demand behind it (captions are off), so it belongs to whoever is signed in now.
+        let isBalance = action == "balance"
+        let access = isBalance ? auth.accessGeneration : sessionAccessGeneration
         guard let access, access == auth.accessGeneration,
               let token = try? await auth.validAccessToken(), !Task.isCancelled,
               gen == generation, self.channel?.id == channel.id, access == auth.accessGeneration else { return nil }
-        demandToken = token
+        if !isBalance { demandToken = token }
         let request = CaptionRules.demandRequest(action: action, channelId: channel.id, viewerId: viewerId,
                                                  sessionId: session, accessToken: token)
         guard let (data, _) = try? await urlSession.data(for: request) else { return nil }

@@ -62,11 +62,21 @@ final class TransmissionTitleUITests: XCTestCase {
     /// brings the guide back, and Back from that guide goes to the Receiver (owner, 2026-12-11:
     /// "when transmission is clicked on apple tv it should show the guide on full screen first,
     /// same when you exit transmission"). The tab, pressed again, opens on the guide again.
+    /// The guide fills the screen: a guide drawn as a panel over the picture is not the
+    /// full-screen guide the owner asked for (CodeRabbit, 2026-12-13).
+    private func assertFullScreen(_ element: XCUIElement, in app: XCUIApplication, _ message: String,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        let g = element.frame, a = app.frame
+        XCTAssertTrue(g.width >= a.width * 0.95 && g.height >= a.height * 0.95, "\(message): guide \(g) in \(a)",
+                      file: file, line: line)
+    }
+
     func testTheGuideComesUpOnTheWayInAndOut() {
         let app = launch(last: 5, wayGuide: true)
         let guide = app.descendants(matching: .any)["transmissionGuide"]
         XCTAssertTrue(guide.waitForExistence(timeout: 30), "the tab opens on the guide")
         XCTAssertTrue(app.descendants(matching: .any)["guidePictureWindow"].exists, "the channel plays in the guide's window")
+        assertFullScreen(guide, in: app, "the guide opens full screen")
         kjScreenshot("transmission-guide-on-entry", app: app)
         // The guide opens on the programme on now, lit; Select on it closes the guide onto the
         // picture (a channel's own cell would only tune the window).
@@ -77,6 +87,7 @@ final class TransmissionTitleUITests: XCTestCase {
         // Back: lets go of the strip if it shows, then the guide comes up again.
         for _ in 0..<3 where !guide.exists { XCUIRemote.shared.press(.menu); kjPause(1.5) }
         XCTAssertTrue(guide.exists, "Back from the picture brings the guide up first")
+        assertFullScreen(guide, in: app, "the guide comes back full screen")
         kjScreenshot("transmission-guide-on-exit", app: app)
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(guide.waitForNonExistence(timeout: 10), "Back from that guide closes the player")

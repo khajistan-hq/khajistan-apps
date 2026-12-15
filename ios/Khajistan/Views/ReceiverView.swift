@@ -477,6 +477,9 @@ private struct LiveSection: View {
         await model.receiver.loadIndex()
         // Another region, or the other dial, since this load began: the newer load owns the screen.
         guard !Task.isCancelled, region == selected, dial == model.receiver.dialID else { return }
+        // From here the lists stop being the old region's. Forget which region they were, so a
+        // return to it while this load runs reads it again instead of keeping this one's list.
+        loadedRegion = nil
         filter = ""
         camerasLoaded = false
         cameraChannels = []

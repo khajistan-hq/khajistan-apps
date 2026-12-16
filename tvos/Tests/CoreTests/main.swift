@@ -5491,6 +5491,37 @@ func chatRequestsAndRefusals() throws {
     try expectEqual(hidden.who, "a closed account")
 }
 
+func chatModerationPlan() throws {
+    func change(_ id: Int64, _ state: String, _ at: String) -> ChatLineState {
+        try! JSONDecoder().decode(ChatLineState.self, from: Data("{\"message_id\":\(id),\"state\":\"\(state)\",\"at\":\"\(at)\"}".utf8))
+    }
+    let row = ChatMessage(id: 7, room_slug: "khajistan", author_id: nil, author_handle: "a", body: "x", kind: "text", created_at: "2026-12-16T09:00:00Z", hidden_at: nil, removed_at: nil, expires_at: nil)
+    let start = ChatClock.date("2026-12-16T09:00:00Z")!
+    let t1 = "2026-12-16T10:00:01Z", t2 = "2026-12-16T10:00:02Z", t3 = "2026-12-16T10:00:03Z", t4 = "2026-12-16T10:00:04Z"
+    // Line 3 hidden, line 7 restored, line 5 hidden, line 7 hidden again: oldest first.
+    let ordered = [change(3, "hidden", t1), change(7, "visible", t2), change(5, "hidden", t3), change(7, "hidden", t4)]
+    func plan(fetchWorks: Bool, applied: Set<String> = []) -> (steps: [ChatModeration.Step], applied: Set<String>, since: Date) {
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var out: (steps: [ChatModeration.Step], applied: Set<String>, since: Date)!
+        Task.detached {
+            out = await ChatModeration.plan(ordered, applied: applied, since: start) { _ in fetchWorks ? [row] : nil }
+            done.signal()
+        }
+        done.wait()
+        return out
+    }
+    // The restore of line 7 cannot be fetched: line 5's hide still applies (it used to stop the loop),
+    // line 7's later hide waits behind its restore, and the window stops before the restore.
+    let failed = plan(fetchWorks: false)
+    try expectEqual(failed.steps, [.hide(3), .hide(5)])
+    try expectEqual(failed.applied, ["3|\(t1)", "5|\(t3)"])
+    try expectEqual(failed.since, ChatClock.date(t1)!)
+    // The next poll fetches it: the restore, then the newer hide, in that order; the window moves to the end.
+    let retried = plan(fetchWorks: true, applied: failed.applied)
+    try expectEqual(retried.steps, [.restore(7, [row]), .hide(7)])
+    try expectEqual(retried.since, ChatClock.date(t4)!)
+}
+
 func chatMediaLines() throws {
     func line(_ kind: String, _ ref: String?) -> ChatMessage {
         ChatMessage(id: 9, room_slug: "khajistan", author_id: nil, author_handle: "a", body: "[gif]", kind: kind, created_at: "2026-10-06T10:00:00Z", hidden_at: nil, removed_at: nil, expires_at: nil, asset_ref: ref)
@@ -7366,6 +7397,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Chat: rooms grouped as the site groups them", chatRoomsGrouped),
     ("Chat: requests, refusals, what is shown", chatRequestsAndRefusals),
     ("Chat: GIF and Pics/Vids lines, and what stays text", chatMediaLines),
+    ("Chat: one failed restore does not keep other hidden lines up", chatModerationPlan),
     ("Saves: requests, and refusals", passportSaveRequests),
     ("Saves: films in any script, and named collections", passportFilmRefsAndCollections),
     ("Database route: direct, or the site's /sb/ proxy", supabaseRouteRewrites),

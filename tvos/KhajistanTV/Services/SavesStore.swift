@@ -61,7 +61,9 @@ final class SavesStore {
 
     private func read(_ userId: String) async {
         // Another account's saves are never shown while this one's are read.
-        if loadedFor != userId { refs = []; rows = []; collections = []; collectionsFor = nil }
+        // loadedFor goes with them: left at the last account, a failed read here would let that
+        // account's return skip its saves and read the cleared set as its own (CodeRabbit, 2026-12-16).
+        if loadedFor != userId { refs = []; rows = []; loadedFor = nil; collections = []; collectionsFor = nil }
         guard let token = try? await auth.validAccessToken() else { return }
         if loadedFor != userId {
             guard let request = PassportSaves.listRequest(userId: userId, accessToken: token),

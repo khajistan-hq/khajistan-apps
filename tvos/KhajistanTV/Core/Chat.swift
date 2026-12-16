@@ -91,6 +91,36 @@ struct ChatLineState: Decodable, Sendable {
     let at: String
 }
 
+/// What a poll's moderation changes do, oldest first. A restore whose line cannot be fetched
+/// waits: it is not marked applied, the window does not move past it, and later changes to the
+/// same line wait behind it, so an older restore never lands after a newer hide. Changes to other
+/// lines still apply, so one failed fetch does not keep a hidden line on screen (CodeRabbit, 2026-12-16).
+enum ChatModeration {
+    enum Step: Equatable { case restore(Int64, [ChatMessage]), hide(Int64) }
+
+    static func plan(_ ordered: [ChatLineState], applied: Set<String>, since: Date,
+                     fetch: (Int64) async -> [ChatMessage]?) async -> (steps: [Step], applied: Set<String>, since: Date) {
+        var steps: [Step] = [], done = Set<String>(), waiting = Set<Int64>()
+        var since = since, stuck = false
+        for change in ordered {
+            let key = "\(change.message_id)|\(change.at)"
+            guard !applied.contains(key), !done.contains(key), !waiting.contains(change.message_id) else { continue }
+            if change.state == "visible" {
+                // Restored by the desk: fetch it again, as the house rules promise it comes back.
+                guard let rows = await fetch(change.message_id) else {
+                    waiting.insert(change.message_id); stuck = true; continue
+                }
+                steps.append(.restore(change.message_id, rows))
+            } else {
+                steps.append(.hide(change.message_id))
+            }
+            done.insert(key)
+            if !stuck, let at = ChatClock.date(change.at), at > since { since = at }
+        }
+        return (steps, done, since)
+    }
+}
+
 enum ChatClock {
     private static let withFraction: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -384,20 +414,21 @@ final class ChatFeed {
                 let a = ChatClock.date($0.element.at) ?? .distantPast, b = ChatClock.date($1.element.at) ?? .distantPast
                 return (a, $0.offset) < (b, $1.offset)
             }.map(\.element)
-            for change in ordered where !applied.contains("\(change.message_id)|\(change.at)") {
-                if change.state == "visible" {
-                    // Restored by the desk: fetch it again, as the house rules promise it comes back.
-                    // A failed fetch stays pending: not marked applied, and the window stops at it.
-                    guard let rows: [ChatMessage] = await fetch(ChatAPI.lineRequest(id: change.message_id, token: token)) else { break }
-                    gone.remove(change.message_id)
-                    for row in rows { all[row.id] = row }
-                } else {
-                    gone.insert(change.message_id)
-                    all[change.message_id] = nil
-                }
-                applied.insert("\(change.message_id)|\(change.at)")
-                if let at = ChatClock.date(change.at), at > statesSince { statesSince = at }
+            let plan = await ChatModeration.plan(ordered, applied: applied, since: statesSince) { id in
+                await self.fetch(ChatAPI.lineRequest(id: id, token: token))
             }
+            for step in plan.steps {
+                switch step {
+                case let .restore(id, rows):
+                    gone.remove(id)
+                    for row in rows { all[row.id] = row }
+                case let .hide(id):
+                    gone.insert(id)
+                    all[id] = nil
+                }
+            }
+            applied.formUnion(plan.applied)
+            if plan.since > statesSince { statesSince = plan.since }
         }
         publish()
     }

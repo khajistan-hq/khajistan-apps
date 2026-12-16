@@ -50,7 +50,10 @@ final class ChatStore {
     func loadAccount() async {
         // An answer that lands after the account changed belongs to the account that asked.
         let access = auth.accessGeneration
-        guard let me = await account() else { handle = nil; ageAcknowledged = false; accountUnread = false; readFor = nil; return }
+        let me = await account()
+        // A refusal that lands after another account signed in does not clear that account (CodeRabbit, 2026-12-16).
+        guard access == auth.accessGeneration else { return }
+        guard let me else { handle = nil; ageAcknowledged = false; accountUnread = false; readFor = nil; return }
         // Another account than the one read: nothing of the last one carries over.
         if readFor != me.userId { handle = nil; ageAcknowledged = false; readFor = me.userId }
         var read = true

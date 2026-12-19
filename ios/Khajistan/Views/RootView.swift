@@ -216,6 +216,12 @@ struct HouseTabBar: View {
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                     .accessibilityIdentifier("tab-\(tab.rawValue)")
+                    // The names stay 10 pt to fit the bar; a long press shows them large, as the
+                    // system tab bar does for readers on the larger text sizes.
+                    .accessibilityShowsLargeContentViewer {
+                        Image(systemName: tab.symbol)
+                        Text(tab.title)
+                    }
                     .accessibilityAddTraits(tab == current ? [.isSelected, .isButton] : .isButton)
                 }
             }

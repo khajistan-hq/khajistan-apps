@@ -239,6 +239,12 @@ struct ChatRoomView: View {
             // from ever seeing the touch.
             ChatMediaView(media: media, height: 160)
                 .overlay { Color.clear.contentShape(Rectangle()).onTapGesture { open(key) } }
+                // VoiceOver cannot reach a tap layer, so the picture is a button to it too.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Picture from Pics/Vids")
+                .accessibilityHint("Opens it")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { open(key) }
                 .padding(.top, 4)
         }
     }

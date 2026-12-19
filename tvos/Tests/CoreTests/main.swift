@@ -4477,6 +4477,57 @@ func vodRegionFiling() throws {
                "the two unfiled are the Spasial programmes")
 }
 
+/// App Store submissions leave the Spasial Program tapes out; Friends and device builds keep them.
+func vodStoreCatalogHidesSpasial() throws {
+    let catalogue = try vodFixture().catalogue.films
+    let spasial = [
+        "spasial-program-narrow-corridor-pashto-punjabi",
+        "spasial-program-living-room-television-program",
+    ]
+    let full = Films.offered(catalogue)
+    try expectEqual(full.count, 32)
+    try expect(spasial.allSatisfy { handle in full.contains { $0.handle == handle } },
+               "the fixture still carries both Spasial tapes")
+    let tape2 = try require(full.first { $0.handle == spasial[0] })
+    try expectEqual(tape2.module, "spasial")
+    try expectEqual(tape2.content_advisory, "Explicit sexual content. Adults only.")
+    let tape1 = try require(full.first { $0.handle == spasial[1] })
+    try expectEqual(tape1.module, "spasial")
+    try expect(tape1.content_advisory?.contains("sexual imagery") == true)
+
+    try expect(Films.hidesAdults(appStore: true, friends: false), "an App Store submission hides adults-only films")
+    try expect(!Films.hidesAdults(appStore: true, friends: true), "the Friends archive keeps the full catalogue")
+    try expect(!Films.hidesAdults(appStore: false, friends: false), "a device or debug build keeps the full catalogue")
+    try expect(!Films.hidesAdults(appStore: false, friends: true), "Friends without the store flag still keeps the full catalogue")
+
+    let store = Films.offered(catalogue, hidingAdults: Films.hidesAdults(appStore: true, friends: false))
+    try expectEqual(store.count, 30)
+    try expect(spasial.allSatisfy { handle in !store.contains { $0.handle == handle } },
+               "the App Store catalogue leaves both Spasial tapes out")
+    try expect(store.contains { $0.handle == "showgirls-of-pakistan-2021-khajistan" })
+    try expect(store.contains { $0.handle == "jism-2006-khajistan" })
+    try expect(store.contains { $0.handle == "filmfarsi-trailers-vol-1-khajistan" })
+    try expectEqual(store.map(\.handle), full.filter { !spasial.contains($0.handle) }.map(\.handle),
+                    "every other film stays, in the file's order")
+
+    for friendsOrDevice in [
+        Films.hidesAdults(appStore: true, friends: true),
+        Films.hidesAdults(appStore: false, friends: false),
+        Films.hidesAdults(appStore: false, friends: true),
+    ] {
+        let kept = Films.offered(catalogue, hidingAdults: friendsOrDevice)
+        try expectEqual(kept.map(\.handle), full.map(\.handle), "Friends and device builds do not filter the Spasial tapes")
+    }
+
+    // A later adults-only advisory is held even without the spasial module; a mature-themes
+    // line on an ordinary film is not, so archival cinema is not swept out with the tapes.
+    let explicit = try film(#"{"handle":"later-explicit","title":"Later Explicit","content_advisory":"Explicit sexual content. Adults only."}"#)
+    try expect(Films.heldFromAppStore(explicit))
+    let mature = try film(#"{"handle":"jism-2006-khajistan","title":"Jism (2006)","content_advisory":"Contains mature themes."}"#)
+    try expect(!Films.heldFromAppStore(mature), "mature themes alone do not hold a film")
+    try expect(!Films.heldFromAppStore(try require(full.first { $0.handle == "jism-2006-khajistan" })))
+}
+
 /// requestFilmToken(): POST {"film_handle"} with the session, and what the answer means.
 func vodTokenRequestAndAnswer() throws {
     let request = Films.tokenRequest(handle: "nirt-bonbast", accessToken: "tok")
@@ -7340,6 +7391,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Screening Room: languages take either shape", vodLanguagesTakeEitherShape),
     ("Screening Room: the offer line (marqueeOffer)", vodOfferLine),
     ("Screening Room: region filing (broadcastRegionFor)", vodRegionFiling),
+    ("Screening Room: App Store catalogue hides Spasial tapes", vodStoreCatalogHidesSpasial),
     ("Screening Room: vod-token request and answer", vodTokenRequestAndAnswer),
     ("Screening Room: refusal wording (denyText)", vodDenyText),
     ("Screening Room: SKU table matches the site's VARIANTS", vodVariantsMatchTheSite),

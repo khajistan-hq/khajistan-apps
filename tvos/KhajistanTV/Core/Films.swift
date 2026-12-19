@@ -2,7 +2,8 @@ import Foundation
 
 // The Screening Room's films: data/khajistan-tv/vod.json, read as archive/scripts/open-frequencies.js
 // reads it (filmChannel, marqueeOffer, slideTitle, broadcastRegionFor, requestFilmToken, denyText,
-// accessLine, playFullFilm). Only the fields the receiver reads are declared. `stream_uid`, the
+// accessLine, playFullFilm). Only the fields the receiver reads are declared, plus `module` and
+// `content_advisory` so an App Store build can leave adults-only tapes out. `stream_uid`, the
 // full film's own id, is deliberately not one of them: the full film is reached only through a
 // token vod-token mints for a signed-in, entitled viewer.
 
@@ -23,6 +24,10 @@ struct Film: Decodable, Identifiable, Hashable, Sendable {
     let licence_price: Double?
     /// Label source for the manifest's subtitle tracks, never the list of them.
     let subtitle_languages: [SubtitleLanguage]?
+    /// The catalogue module (`spasial` for the Spasial Program tapes).
+    let module: String?
+    /// The record's own advisory, when it carries one.
+    let content_advisory: String?
 
     var id: String { handle }
 
@@ -74,6 +79,33 @@ enum Films {
     /// filmChannels(): a film with no handle or no title is not offered.
     static func offered(_ films: [Film]) -> [Film] {
         films.filter { !$0.handle.trimmingCharacters(in: .whitespaces).isEmpty && !($0.title ?? "").isEmpty }
+    }
+
+    /// The films this build lists. An App Store submission (`hidingAdults`) leaves out
+    /// Spasial Program tapes and any other film whose advisory is adults-only or explicit.
+    /// Friends TestFlight and device builds pass `hidingAdults: false` and keep the full list.
+    static func offered(_ films: [Film], hidingAdults: Bool) -> [Film] {
+        let shown = offered(films)
+        return hidingAdults ? shown.filter { !heldFromAppStore($0) } : shown
+    }
+
+    /// App Store submissions (`KJ_APP_STORE` without `KJ_FRIENDS`) hide adults-only films.
+    static func hidesAdults(appStore: Bool, friends: Bool) -> Bool {
+        appStore && !friends
+    }
+
+    /// Spasial Program tapes, identified by module, handle or title, and any other film
+    /// whose advisory is adults-only or explicit sexual content. A mature-themes line
+    /// alone does not hold a film: archival cinema can carry one without being adults-only.
+    static func heldFromAppStore(_ film: Film) -> Bool {
+        let module = (film.module ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if module == "spasial" { return true }
+        let handle = film.handle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if handle.hasPrefix("spasial-") { return true }
+        let title = (film.title ?? "").lowercased()
+        if title.contains("spasial program") { return true }
+        let advisory = (film.content_advisory ?? "").lowercased()
+        return advisory.contains("adults only") || advisory.contains("explicit sexual")
     }
 
     /// marqueeOffer(): the only place the receiver quotes money, read off the film's own record.

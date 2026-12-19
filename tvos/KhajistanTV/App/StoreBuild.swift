@@ -35,6 +35,11 @@ enum StoreBuild {
     /// The Rooms door holds the Screening Room alone in the App Store build: no Bazaar, Madrassa
     /// or databases (owner, 2026-10-29). The door is then the Screening Room itself.
     static var roomsAreScreeningOnly: Bool { isOn }
+
+    /// Adults-only Screening Room tapes stay out of the App Store submission (Guideline 1.1.4):
+    /// the Spasial Program, and any film whose advisory is adults-only or explicit. The Friends
+    /// archive (`KJ_FRIENDS`) and builds for our own devices keep the full catalogue.
+    static var hidesAdultScreening: Bool { Films.hidesAdults(appStore: isOn, friends: carriesPicsVids) }
 }
 
 extension Section {

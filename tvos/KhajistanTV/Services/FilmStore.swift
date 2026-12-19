@@ -107,7 +107,7 @@ final class FilmStore {
                 try JSONDecoder().decode(FilmCatalogue.self, from: data)
             }.value
             guard ticket == loadTicket else { return }
-            films = Films.offered(catalogue.films)
+            films = Films.offered(catalogue.films, hidingAdults: StoreBuild.hidesAdultScreening)
             heldWith = .some(password)
             state = .ready
         } catch {

@@ -38,6 +38,12 @@ enum StoreBuild {
     static func includes(_ destination: ArchiveDestination) -> Bool {
         includes(destination.nativeRoom) && !(isOn && ["chat", "wall"].contains(destination.id))
     }
+
+    /// Adults-only Screening Room tapes stay out of the App Store submission (Guideline 1.1.4):
+    /// the Spasial Program, and any film whose advisory is adults-only or explicit. The Friends
+    /// archive (`KJ_FRIENDS`) and builds for our own devices keep the full catalogue. FilmStore
+    /// is shared with the Apple TV, which reads the same flag.
+    static var hidesAdultScreening: Bool { Films.hidesAdults(appStore: isOn, friends: carriesPicsVids) }
 }
 
 extension ArchiveDestination {

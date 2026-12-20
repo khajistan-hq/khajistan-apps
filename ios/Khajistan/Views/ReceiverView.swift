@@ -32,12 +32,15 @@ struct ReceiverView: View {
     private static let sideSetWidth: CGFloat = 320
     @Environment(\.verticalSizeClass) private var verticalClass
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var widthClass
+    private static let setAnchor = "receiverSet"
 
-    /// On, upright, at a standard text size: the set stays above the page. At the accessibility
-    /// sizes the set alone is taller than half an iPhone SE, so pinned it left the page a 110 pt
-    /// window; there it scrolls with the page, at its top.
+    /// On, upright, at a standard text size or on an iPad: the set stays above the page. At the
+    /// accessibility sizes on a phone the set alone is taller than half an iPhone SE, so pinned it
+    /// left the page a 110 pt window; there it stays in the page, where it sits when off.
     private var docked: Bool {
-        model.tuner.source != nil && verticalClass != .compact && !typeSize.isAccessibilitySize
+        model.tuner.source != nil && verticalClass != .compact
+            && (!typeSize.isAccessibilitySize || widthClass == .regular)
     }
 
     var body: some View {
@@ -102,14 +105,16 @@ struct ReceiverView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if model.tuner.source != nil && verticalClass != .compact && !docked { device }
                     LargeTitle(title: "Receiver", line: "Live TV, radio and street cameras from the Middle World. Pick a place on the map, then a channel.")
                     figures
                     if let note = model.receiver.signInNote {
                         Text(note).kjSmall(faint: true)
                             .accessibilityIdentifier("receiverSignInNote")
                     }
-                    if model.tuner.source == nil { device }
+                    // Off, or on in the page (accessibility sizes on a phone): one place, one set.
+                    if model.tuner.source == nil || (verticalClass != .compact && !docked) {
+                        device.id(Self.setAnchor)
+                    }
                     // A fixed mark above the section: an id on the section itself moved with the
                     // swap, and the scroll overshot the new section's first line.
                     Color.clear.frame(height: 0).id(Self.sectionAnchor)
@@ -158,7 +163,15 @@ struct ReceiverView: View {
             // up under the set. Off, the set's bar sits right above the section already.
             .onChange(of: part) {
                 guard model.tuner.source != nil else { return }
-                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.sectionAnchor, anchor: .top) }
+                // In the page, the set's own bar was tapped: keep the set in view, section under it.
+                let target = docked ? Self.sectionAnchor : Self.setAnchor
+                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(target, anchor: .top) }
+            }
+            // A channel tuned from the list far down the page: bring the set (screen, Pause,
+            // Power) into view, as the pinned set is at standard sizes.
+            .onChange(of: model.tuner.source == nil) { _, isOff in
+                guard !isOff, !docked, verticalClass != .compact else { return }
+                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.setAnchor, anchor: .top) }
             }
         }
     }

@@ -204,6 +204,9 @@ struct ChatRoomView: View {
                         .onTapGesture { withAnimation(.kj) { actionsFor = line } }
                         .id(line.id)
                         .accessibilityElement(children: .combine)
+                        // A double tap opens the line's dialog on every line, whatever the
+                        // picture's shape (VoiceOver would otherwise tap the element's centre).
+                        .accessibilityAction { withAnimation(.kj) { actionsFor = line } }
                         .accessibilityAction(named: "Line actions") { actionsFor = line }
                         // VoiceOver cannot reach the picture's tap layer; the line's own label
                         // already says picture, video or "did not load" (ChatMedia.spoken).

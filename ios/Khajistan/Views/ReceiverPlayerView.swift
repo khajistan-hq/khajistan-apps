@@ -342,17 +342,18 @@ struct ReceiverDevice: View {
                 .frame(width: 32, height: 22)
                 .background(on ? palette.onBand : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay { if !on { RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(palette.onBand, lineWidth: 2) } }
-                .frame(width: 46, height: 44)
+                .frame(maxWidth: 46, minHeight: 44, maxHeight: 44)
         }
         .buttonStyle(HouseButtonStyle(padding: EdgeInsets()))
         .accessibilityLabel(on ? "Turn captions off" : "Turn captions on")
-        .accessibilityShowsLargeContentViewer { Text(on ? "Captions on" : "Captions off") }
+        .accessibilityShowsLargeContentViewer { Text(on ? "Turn captions off" : "Turn captions on") }
         .accessibilityIdentifier("receiverCC")
     }
 
     private func key(_ symbol: String, _ label: String, _ id: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.body.weight(.bold)).frame(width: 46, height: 44)
+            // Up to 46 wide: seven keys are 330 pt, and the landscape set is 320 (ReceiverView).
+            Image(systemName: symbol).font(.body.weight(.bold)).frame(maxWidth: 46, minHeight: 44, maxHeight: 44)
         }
         .buttonStyle(HouseButtonStyle(padding: EdgeInsets()))
         .disabled(!enabled)

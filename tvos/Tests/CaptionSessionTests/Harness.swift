@@ -291,7 +291,14 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
             ("programme clock avoids blind startup hold", programmeStartup),
             ("missing or invalid programme clock retains startup hold", fallbackStartup),
             ("websocket reconnects while REST stalls", reconnect),
+            ("due translated speech bypasses a stalled head within one second", readySpeechLatency),
+            ("future translated speech preserves the pending head", futureReadySpeech),
+            ("out-of-order older speech cannot retire a newer pending source", olderReadySpeech),
+            ("unstamped due translated speech bypasses a stalled head", unstampedReadySpeech),
             ("translation absolute deadline and late result", translationDeadline),
+            ("unstamped future line cannot retire earlier speech", unstampedFutureSpeech),
+            ("stale recovery cannot retire pending speech", staleSuccessor),
+            ("pending speech without a successor can still be translated", unblockedDeadline),
             ("seek completion preserves source anchor", seekPlacement),
             ("stop fences delayed response and seek", stopFences),
             ("retune fences old captions and reconnect", retuneFences),
@@ -301,7 +308,7 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
             ("stale REST fallback cannot rewind", staleRecovery),
             ("REST delivers while socket is offline", offlineRecovery),
             ("English UPDATE unblocks ordered captions once", updateUnblocks),
-            ("English UPDATE fallback nil waits until deadline", nilFallbackDeadline),
+            ("English UPDATE fallback nil yields to due translated speech", nilFallbackDeadline),
             ("English UPDATE rejects changed or uncertain source", unsafeUpdates),
             ("English UPDATE cannot cross a retune", updateRetune),
             ("short HLS window keeps fresh speech readable", shortWindow),
@@ -686,8 +693,8 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
         socket.push(row(83, text: "After deadline sentence.", at: 104))
         f.player.now = 104
         try await Task.sleep(for: .milliseconds(250))
-        try check(f.service.text == nil, "nil fallback cannot discard pending source before wire update deadline")
-        try await eventually("nil fallback still expires at the absolute eight-second deadline", timeout: 8.2) {
+        try check(f.service.text == nil, "nil fallback allows a short grace period for the wire update")
+        try await eventually("nil fallback yields to due translated speech without waiting eight seconds", timeout: 1.2) {
             f.service.text == "After deadline sentence."
         }
         socket.push(update(original, text: "EXPIRED UPDATE MUST NOT REPLAY"))
@@ -808,6 +815,123 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
         try check(f.service.text == nil, "stop clears caption")
     }
 
+    @MainActor static func readySpeechLatency() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        try await f.start()
+        let socket = f.network.sockets[0]
+        let original = row(180, text: "", english: false)
+        socket.push(original)
+        try await eventually("pending source starts translation") { f.network.translations == 1 }
+        let receivedAt = ContinuousClock.now
+        socket.push(row(181, text: "Ready current speech.", at: 104))
+        f.player.now = 104
+        try await eventually("due translated speech displays within one second plus scheduling margin", timeout: 1.4) {
+            f.service.text == "Ready current speech."
+        }
+        print("MEASURE due ready caption wait=\(ContinuousClock.now - receivedAt)")
+        try check(f.service.note == CaptionRules.skippedTranslationLine, "omitted translation is disclosed")
+        socket.push(update(original, text: "OBSOLETE UPDATE MUST NOT REPLAY"))
+        f.network.releaseTranslations()
+        try await Task.sleep(for: .milliseconds(150))
+        try check(f.service.text == "Ready current speech.", "late request and wire update cannot overwrite current speech")
+        f.player.now = 107
+        try await eventually("no retired text remains queued") { f.service.text == nil }
+    }
+
+    @MainActor static func futureReadySpeech() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        try await f.start()
+        let socket = f.network.sockets[0]
+        let original = row(182, text: "", english: false)
+        socket.push(original)
+        try await eventually("pending source starts translation") { f.network.translations == 1 }
+        socket.push(row(183, text: "Future speech stays future.", at: 104))
+        try await Task.sleep(for: .milliseconds(1250))
+        try check(f.service.text == nil, "future ready line must not shorten an earlier translation's opportunity")
+        socket.push(update(original, text: "Earlier translation still arrives."))
+        try await eventually("earlier line remains eligible after the blocking grace") { f.service.text == "Earlier translation still arrives." }
+        f.player.now = 104
+        try await eventually("future ready speech waits for its source clock") { f.service.text == "Future speech stays future." }
+    }
+
+    @MainActor static func olderReadySpeech() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        try await f.start()
+        let socket = f.network.sockets[0]
+        let original = row(184, text: "", at: 104, english: false)
+        socket.push(original)
+        try await eventually("future source starts translation") { f.network.translations == 1 }
+        socket.push(row(185, text: "Older recovery speech.", at: 100))
+        try await Task.sleep(for: .milliseconds(1250))
+        try check(f.service.text == nil, "an older source arriving later cannot retire the future pending source")
+        socket.push(update(original, text: "Newer translated speech survives."))
+        f.player.now = 104
+        try await eventually("newer source remains eligible") { f.service.text == "Newer translated speech survives." }
+    }
+
+    @MainActor static func unstampedReadySpeech() async throws {
+        for seekable in [false, true] {
+            let f = try Fixture(); defer { f.finish() }
+            f.player.program = false
+            f.player.window = seekable ? 90...120 : nil
+            try await f.start()
+            let socket = f.network.sockets[0]
+            let wall = Date().timeIntervalSince1970
+            socket.push(row(186, text: "", english: false, programmeStamp: false, atEpoch: wall - 25))
+            try await eventually("unstamped source starts translation") { f.network.translations == 1 }
+            socket.push(row(187, text: "Unstamped current speech.", programmeStamp: false, atEpoch: wall - 24))
+            try await eventually("due unstamped speech does not wait eight seconds", timeout: 1.4) {
+                f.service.text == "Unstamped current speech."
+            }
+            try check(f.player.seeks.isEmpty, "latency policy itself must not force a seek")
+        }
+    }
+
+    @MainActor static func unstampedFutureSpeech() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        f.player.program = false
+        // A narrow seek window keeps the normal adaptive rewind out of this placement test.
+        f.player.window = 90...120
+        try await f.start()
+        let socket = f.network.sockets[0]
+        let wall = Date().timeIntervalSince1970
+        let first = row(188, text: "", english: false, programmeStamp: false, atEpoch: wall - 24)
+        socket.push(first)
+        try await eventually("first source translation starts") { f.network.translations == 1 }
+        socket.push(row(189, text: "Later line.", programmeStamp: false, atEpoch: wall - 18))
+        try await Task.sleep(for: .milliseconds(1100))
+        socket.push(update(first, text: "First line."))
+        try await eventually("a future line preserves the current translation") { f.service.text == "First line." }
+    }
+
+    @MainActor static func staleSuccessor() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        try await f.start()
+        let socket = f.network.sockets[0]
+        let first = row(190, text: "", english: false)
+        socket.push(first)
+        try await eventually("first source translation starts") { f.network.translations == 1 }
+        socket.push(row(191, text: "Expired backfill.", at: 20))
+        try await Task.sleep(for: .milliseconds(1200))
+        socket.push(update(first, text: "Still eligible."))
+        try await eventually("old backfill cannot displace this line") { f.service.text == "Still eligible." }
+    }
+
+    @MainActor static func unblockedDeadline() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        try await f.start()
+        let socket = f.network.sockets[0]
+        let first = row(192, text: "", english: false)
+        socket.push(first)
+        try await eventually("request starts") { f.network.translations == 1 }
+        try await eventually("a lone unresolved request expires", timeout: 8.6) {
+            f.service.note == CaptionRules.untranslatedLine
+        }
+        socket.push(update(first, text: "Too late."))
+        try await Task.sleep(for: .milliseconds(200))
+        try check(f.service.text == nil, "late wire translation cannot replay")
+    }
+
     @MainActor static func translationDeadline() async throws {
         let f = try Fixture(); defer { f.finish() }
         try await f.start()
@@ -817,8 +941,8 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
         socket.push(row(11, text: "Ready subsequent speech.", at: 104))
         f.player.now = 104
         try await Task.sleep(for: .milliseconds(300))
-        try check(f.service.text == nil, "ready speech cannot overtake the unresolved earlier sentence")
-        try await eventually("head must expire by eight seconds plus one tick", timeout: 8.2) { f.service.text == "Ready subsequent speech." }
+        try check(f.service.text == nil, "ready speech keeps the brief grace period for the earlier sentence")
+        try await eventually("due ready speech must not wait for the full translation deadline", timeout: 1.2) { f.service.text == "Ready subsequent speech." }
         f.network.releaseTranslations()
         try await Task.sleep(for: .milliseconds(200))
         try check(f.service.text == "Ready subsequent speech.", "expired response must not replay or overwrite")

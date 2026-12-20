@@ -418,9 +418,13 @@ enum CaptionRules {
     static let minOnScreen: Double = 2
     static let maxOnScreen: Double = 7
     static let readingCPS: Double = 20
+    /// Only for unseen captions competing with another known line.
+    static let catchUpCPS: Double = 22
     static let maxQueueAhead: Double = 6
     static let lineChars = 42
     static let translationWait: Double = 8
+    /// An unresolved line may not hold already-due, translated speech for the full request timeout.
+    static let translationBlockingWait: Double = 0.75
     static let firstLineSeconds: Double = 10
     static let waitCold: Double = 75
 
@@ -544,6 +548,7 @@ enum CaptionRules {
     static let leaseExpired = "Caption access expired. Turn captions on to reconnect."
     static let uncertainLine = "Some speech could not be transcribed reliably."
     static let untranslatedLine = "English translation is temporarily unavailable for this line."
+    static let skippedTranslationLine = "Some delayed speech could not be translated in time."
     static let waitingLine = "Captions start when someone speaks."
 
     /// The control's label: idleLabel() off, modeLabel("english") on, with what is left when the
@@ -691,8 +696,6 @@ enum CaptionRules {
     // MARK: Blocks and timing
 
     /// blocks(): up to two lines of up to 42 characters, the pair balanced at the best word break.
-    /// ponytail: the site's last-page rebalance (a short tail joined to the page before) is left out;
-    /// it only shortens reading time on a sentence that ends in a tiny third line.
     static func blocks(_ text: String) -> [String] {
         var lines: [String] = []
         var current = ""
@@ -714,22 +717,50 @@ enum CaptionRules {
             let pair = Array(lines[index..<min(index + 2, lines.count)])
             index += 2
             guard pair.count == 2 else { out.append(pair[0]); continue }
-            let words = (pair[0] + " " + pair[1]).components(separatedBy: " ")
-            var best: String?
-            var bestDiff = Int.max
-            for k in 1..<words.count {
-                let a = words[..<k].joined(separator: " "), b = words[k...].joined(separator: " ")
-                if a.count > lineChars || b.count > lineChars { continue }
-                let diff = abs(a.count - b.count)
-                if diff < bestDiff { bestDiff = diff; best = a + "\n" + b }
+            out.append(plate((pair[0] + " " + pair[1]).split(separator: " ")[...]) ?? pair.joined(separator: "\n"))
+        }
+        // A word on a third line still needs two seconds. Balance the final
+        // plates by whole words, without adding spaces inside split long words.
+        if out.count >= 2, let last = out.last, last.count < Int(minOnScreen * readingCPS),
+           !text.split(whereSeparator: \.isWhitespace).contains(where: { $0.count > lineChars }) {
+            let tail = out.suffix(2).joined(separator: " ").split(whereSeparator: \.isWhitespace)
+            let total = tail.reduce(0) { $0 + $1.count + 1 }
+            var prefix = 0
+            var best = abs(out[out.count - 2].count - last.count)
+            for i in 1..<tail.count {
+                prefix += tail[i - 1].count + 1
+                let difference = abs(total - 2 * prefix)
+                guard difference < best,
+                      let left = plate(tail[..<i]), let right = plate(tail[i...]) else { continue }
+                best = difference
+                out.replaceSubrange((out.count - 2)..., with: [left, right])
             }
-            out.append(best ?? pair.joined(separator: "\n"))
         }
         return out
     }
 
+    private static func plate(_ words: ArraySlice<Substring>) -> String? {
+        let text = words.joined(separator: " ")
+        if text.count <= lineChars { return text }
+        guard text.count <= 2 * lineChars + 1 else { return nil }
+        var best: String?
+        var bestDiff = Int.max
+        for k in words.indices.dropFirst() {
+            let a = words[..<k].joined(separator: " "), b = words[k...].joined(separator: " ")
+            if a.count > lineChars || b.count > lineChars { continue }
+            let diff = abs(a.count - b.count)
+            if diff < bestDiff { bestDiff = diff; best = a + "\n" + b }
+        }
+        return best
+    }
+
+    static func minimumDuration(_ text: String, rate: Double = readingCPS) -> Double {
+        max(minOnScreen, Double(text.replacingOccurrences(of: "\n", with: "").count) / rate)
+    }
+
     /// paintBlocks(): each block on screen for its share of the spoken time, never under two
-    /// seconds or its reading time at twenty characters a second, never over seven.
+    /// seconds or its target reading time, never over seven. The queue may
+    /// use the catch-up rate when an unseen plate would delay known speech.
     static func timed(_ text: String, at start: Double, spokenSeconds: Double?) -> [SubtitleCue] {
         let list = blocks(text)
         let characters = list.reduce(0) { $0 + $1.replacingOccurrences(of: "\n", with: "").count }
@@ -738,7 +769,7 @@ enum CaptionRules {
         return list.map { block in
             let length = Double(block.replacingOccurrences(of: "\n", with: "").count)
             let share = characters > 0 ? spoken * length / Double(characters) : 0
-            let duration = min(maxOnScreen, max(minOnScreen, length / readingCPS, share))
+            let duration = min(maxOnScreen, max(minimumDuration(block), share))
             defer { cursor += duration }
             return SubtitleCue(start: cursor, end: cursor + duration, text: block)
         }
@@ -751,6 +782,27 @@ enum CaptionRules {
         if lag > 180 || lag < -30 { return nil }
         guard [atEpoch, now, mediaNow, behindLive].allSatisfy(\.isFinite) else { return nil }
         return mediaNow + atEpoch + behindLive - now
+    }
+
+    /// A translated successor may end the wait only when it is due on the same
+    /// clock used for playback. Never skip for a future line or older backfill.
+    static func successorIsDue(after pending: CaptionWireRow, next: CaptionWireRow,
+                               programmeNow: Double?, mediaNow: Double, behindLive: Double,
+                               seekable: Bool, wallNow: Double, canAdjust: Bool) -> Bool {
+        let late: Double
+        if let programmeNow, programmeNow.isFinite {
+            guard let stamp = next.program_epoch, stamp.isFinite,
+                  pending.program_epoch.map({ $0.isFinite && $0 <= stamp }) == true else { return false }
+            late = programmeNow - stamp
+        } else {
+            guard let stamp = next.at_epoch,
+                  pending.at_epoch.map({ $0.isFinite && $0 <= stamp }) == true,
+                  let placement = mediaTime(atEpoch: stamp, now: wallNow, mediaNow: mediaNow,
+                                            behindLive: behindLive) else { return false }
+            // With no seek window emit() uses arrival time, ignoring the configured offset.
+            late = seekable ? mediaNow - placement : wallNow - stamp
+        }
+        return late >= 0 && late <= (canAdjust ? holdMax : maxQueueAhead)
     }
 
     /// The hold the picture wants: the site's resync() target, the 90th percentile of the measured
@@ -808,13 +860,15 @@ struct CaptionTimeline {
             dropped += before - future.count
         }
         // Short finalized fragments arriving together share a readable plate, instead of
-        // each acquiring two more seconds of delay. Never rewrite an active plate.
+        // each acquiring two more seconds of delay. Limit the preview of later
+        // speech to one second and never rewrite an active plate.
         var compact: [Entry] = []
         for entry in future {
             if let previous = compact.last, entry.anchor <= previous.anchor + previous.duration,
+               entry.anchor <= previous.anchor + 1,
                previous.cue.sentenceID == entry.cue.sentenceID, previous.cue.sentenceStatus == entry.cue.sentenceStatus,
                let joined = CaptionRules.blocks(previous.text.replacingOccurrences(of: "\n", with: " ") + " " + entry.text.replacingOccurrences(of: "\n", with: " ")).onlyCaptionBlock {
-                let duration = max(previous.duration, CaptionRules.minOnScreen, Double(joined.replacingOccurrences(of: "\n", with: "").count) / CaptionRules.readingCPS,
+                let duration = max(previous.duration, CaptionRules.minimumDuration(joined),
                                    entry.anchor + entry.duration - previous.anchor)
                 if duration <= CaptionRules.maxOnScreen {
                     compact.removeLast()
@@ -826,7 +880,7 @@ struct CaptionTimeline {
             compact.append(entry)
         }
         // Prefer current speech over stale unseen backlog. Rebuild from the same source
-        // anchors after each eviction; no shortening and no accumulating lastEnd debt.
+        // anchors after each eviction, retaining the reading minimum on each plate.
         while true {
             var cursor = max(now, locked?.cue.end ?? now)
             var delayed = false
@@ -834,8 +888,19 @@ struct CaptionTimeline {
                 let entry = compact[index]
                 let start = max(cursor, entry.anchor)
                 if start - max(now, entry.anchor) > CaptionRules.maxQueueAhead { delayed = true }
-                compact[index].cue = SubtitleCue(start: start, end: start + entry.duration, text: entry.text, sentenceID: entry.cue.sentenceID, sentenceStatus: entry.cue.sentenceStatus)
-                cursor = start + entry.duration
+                // Speech estimates can overlap. Spend spare time only until the
+                // next known anchor, without taking away time needed to read or
+                // changing the plate already on screen.
+                let duration: Double
+                if index + 1 < compact.count {
+                    let available = compact[index + 1].anchor - start
+                    let minimum = CaptionRules.minimumDuration(entry.text, rate: CaptionRules.catchUpCPS)
+                    duration = min(entry.duration, max(minimum, available))
+                } else {
+                    duration = entry.duration
+                }
+                compact[index].cue = SubtitleCue(start: start, end: start + duration, text: entry.text, sentenceID: entry.cue.sentenceID, sentenceStatus: entry.cue.sentenceStatus)
+                cursor = start + duration
             }
             if !delayed || compact.count <= 1 { break }
             compact.removeFirst()

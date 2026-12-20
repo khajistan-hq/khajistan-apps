@@ -596,10 +596,21 @@ final class LiveCaptionSession {
         guard deliveryIsCurrent(), !resyncing else { return }
         while let head = waiting.first {
             if !head.ready {
-                guard ContinuousClock.now >= head.deadline else { return }
+                let now = ContinuousClock.now
+                let expired = now >= head.deadline
+                if !expired {
+                    let grace = head.deadline.advanced(by: .seconds(CaptionRules.translationBlockingWait - CaptionRules.translationWait))
+                    guard now >= grace, let clock = player?.captionClock,
+                          let next = waiting.dropFirst().first(where: { $0.ready && $0.english != nil }),
+                          CaptionRules.successorIsDue(after: head.row, next: next.row,
+                              programmeNow: clock.programDate?.timeIntervalSince1970,
+                              mediaNow: clock.now, behindLive: clock.behindLive,
+                              seekable: clock.window != nil, wallNow: Date().timeIntervalSince1970,
+                              canAdjust: next.canAdjust) else { return }
+                }
                 waiting.removeFirst()
                 translationTasks.removeValue(forKey: head.seq)?.cancel()
-                note = CaptionRules.untranslatedLine
+                note = expired ? CaptionRules.untranslatedLine : CaptionRules.skippedTranslationLine
                 continue
             }
             guard emit(head.row, english: head.english, canAdjust: head.canAdjust) else { return }

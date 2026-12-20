@@ -226,9 +226,9 @@ struct HouseTabBar: View {
                 }
             }
             .padding(.horizontal, 6)
-            // The bar holds its size, as the system's own does; a long press shows the name large.
+            // The bar holds its size, as the system's own does; a long press on a tab shows its
+            // name large (each tab carries its own viewer above).
             .dynamicTypeSize(...DynamicTypeSize.large)
-            .accessibilityShowsLargeContentViewer()
         }
         .background(palette.ground.ignoresSafeArea(edges: .bottom))
     }

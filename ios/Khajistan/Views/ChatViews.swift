@@ -205,6 +205,13 @@ struct ChatRoomView: View {
                         .id(line.id)
                         .accessibilityElement(children: .combine)
                         .accessibilityAction(named: "Line actions") { actionsFor = line }
+                        // VoiceOver cannot reach the picture's tap layer; the line's own label
+                        // already says picture, video or "did not load" (ChatMedia.spoken).
+                        .accessibilityActions {
+                            if case .archive(let key) = media {
+                                Button("Open in Pics/Vids") { open(key) }
+                            }
+                        }
                         .accessibilityIdentifier("chat-line-\(line.id)")
                     }
                 }
@@ -239,12 +246,6 @@ struct ChatRoomView: View {
             // from ever seeing the touch.
             ChatMediaView(media: media, height: 160)
                 .overlay { Color.clear.contentShape(Rectangle()).onTapGesture { open(key) } }
-                // VoiceOver cannot reach a tap layer, so the picture is a button to it too.
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Picture from Pics/Vids")
-                .accessibilityHint("Opens it")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { open(key) }
                 .padding(.top, 4)
         }
     }

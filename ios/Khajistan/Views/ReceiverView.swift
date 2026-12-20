@@ -31,6 +31,14 @@ struct ReceiverView: View {
     /// The set's width beside the page on a phone on its side.
     private static let sideSetWidth: CGFloat = 320
     @Environment(\.verticalSizeClass) private var verticalClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// On, upright, at a standard text size: the set stays above the page. At the accessibility
+    /// sizes the set alone is taller than half an iPhone SE, so pinned it left the page a 110 pt
+    /// window; there it scrolls with the page, at its top.
+    private var docked: Bool {
+        model.tuner.source != nil && verticalClass != .compact && !typeSize.isAccessibilitySize
+    }
 
     var body: some View {
         Group {
@@ -49,11 +57,15 @@ struct ReceiverView: View {
                 VStack(spacing: 0) {
                     // On, the set stays above the page while the reader browses; off, it is the
                     // top of the page and scrolls away with it.
-                    if model.tuner.source != nil {
+                    if docked {
                         device
                             .padding(.horizontal, KJLayout.inset)
                             .kjColumn(KJLayout.wideWidth)
                             .padding(.vertical, 8)
+                            // Its own height first: shared with the page, the 16:9 screen shrank
+                            // as the words under it grew with the text size, and a station's name
+                            // broke mid-word. The page scrolls in what is left.
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     page
                 }
@@ -90,6 +102,7 @@ struct ReceiverView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    if model.tuner.source != nil && verticalClass != .compact && !docked { device }
                     LargeTitle(title: "Receiver", line: "Live TV, radio and street cameras from the Middle World. Pick a place on the map, then a channel.")
                     figures
                     if let note = model.receiver.signInNote {
@@ -159,14 +172,18 @@ struct ReceiverView: View {
         func figure(_ i: Int) -> some View {
             Figure(label: items[i].0, value: items[i].1).accessibilityIdentifier("figure-\(items[i].0)")
         }
-        // One row while the four fit; two rows of two at large type.
+        // One row while the four fit; two rows of two at large type; one column when even two do
+        // not fit, so a label never breaks inside a word ("TELE- / VI- / SION").
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(0..<items.count, id: \.self) { figure($0).fixedSize() }
             }
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
-                GridRow { figure(0); figure(1) }
-                GridRow { figure(2); figure(3) }
+                GridRow { figure(0).fixedSize(); figure(1).fixedSize() }
+                GridRow { figure(2).fixedSize(); figure(3).fixedSize() }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(0..<items.count, id: \.self) { figure($0) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

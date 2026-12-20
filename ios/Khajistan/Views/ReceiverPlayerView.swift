@@ -233,6 +233,7 @@ struct ReceiverDevice: View {
                             .background(item == part ? palette.onBand : .clear)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityShowsLargeContentViewer { Text(item.title) }
                     .accessibilityAddTraits(item == part ? .isSelected : [])
                     .accessibilityIdentifier("part-\(item.rawValue)")
                 }
@@ -241,6 +242,9 @@ struct ReceiverDevice: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.band)
+        // At the accessibility text sizes the names would outgrow the strip; they stop at the
+        // largest standard size, and a long press on one shows it large.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     // MARK: Screen
@@ -323,6 +327,9 @@ struct ReceiverDevice: View {
         .padding(.horizontal, 4)
         .background(palette.band)
         .environment(\.palette, palette.onBandPlate)
+        // The keys are a fixed 46 x 44; an icon that grew with the text size spilled over its
+        // neighbours. It stops at the largest standard size, and a long press shows it large.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     /// Captions, said as every player says them: CC, filled in while they are on.
@@ -335,20 +342,23 @@ struct ReceiverDevice: View {
                 .frame(width: 32, height: 22)
                 .background(on ? palette.onBand : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay { if !on { RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(palette.onBand, lineWidth: 2) } }
-                .frame(width: 46, height: 44)
+                .frame(maxWidth: 46, minHeight: 44, maxHeight: 44)
         }
         .buttonStyle(HouseButtonStyle(padding: EdgeInsets()))
         .accessibilityLabel(on ? "Turn captions off" : "Turn captions on")
+        .accessibilityShowsLargeContentViewer { Text(on ? "Turn captions off" : "Turn captions on") }
         .accessibilityIdentifier("receiverCC")
     }
 
     private func key(_ symbol: String, _ label: String, _ id: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.body.weight(.bold)).frame(width: 46, height: 44)
+            // Up to 46 wide: seven keys are 330 pt, and the landscape set is 320 (ReceiverView).
+            Image(systemName: symbol).font(.body.weight(.bold)).frame(maxWidth: 46, minHeight: 44, maxHeight: 44)
         }
         .buttonStyle(HouseButtonStyle(padding: EdgeInsets()))
         .disabled(!enabled)
         .accessibilityLabel(label)
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
         .accessibilityIdentifier(id)
     }
 

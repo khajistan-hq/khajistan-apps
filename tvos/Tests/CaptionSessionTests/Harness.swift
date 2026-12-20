@@ -299,6 +299,9 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
             ("unstamped future line cannot retire earlier speech", unstampedFutureSpeech),
             ("stale recovery cannot retire pending speech", staleSuccessor),
             ("pending speech without a successor can still be translated", unblockedDeadline),
+            ("fixed offset and actual seek movement", fixedOffsetAfterSeek),
+            ("fixed offset and refused seek", refusedOffsetSeek),
+            ("fixed offset and no repeat for a future row", noRepeatForMargin),
             ("seek completion preserves source anchor", seekPlacement),
             ("stop fences delayed response and seek", stopFences),
             ("retune fences old captions and reconnect", retuneFences),
@@ -946,6 +949,62 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
         f.network.releaseTranslations()
         try await Task.sleep(for: .milliseconds(200))
         try check(f.service.text == "Ready subsequent speech.", "expired response must not replay or overwrite")
+    }
+
+    @MainActor static func fixedOffsetAfterSeek() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        f.player.program = false
+        f.player.behind = 15
+        f.player.window = 70...115
+        try await f.start()
+        try await eventually("a seek is requested") { f.player.pendingSeek != nil }
+        try check(f.player.seeks == [9], "target was 24s")
+        // Measured AVPlayer behavior: it landed 8s back, but configuredOffset
+        // did not change and the reported seekable end is behind the live edge.
+        f.player.pendingSeek = nil
+        f.player.now = 92
+        f.player.lateSeekCompletion?()
+        let socket = f.network.sockets[0]
+        socket.push(row(200, text: "Speech after a rewind.", programmeStamp: false, atEpoch: Date().timeIntervalSince1970 - 20))
+        try await Task.sleep(for: .milliseconds(300))
+        try check(f.service.text == nil, "configured offset alone would paint this future line immediately")
+        f.player.now = 95.2
+        try await eventually("measured seek maps to the same source position") { f.service.text == "Speech after a rewind." }
+        f.player.now = 98
+        try await eventually("line clears") { f.service.text == nil }
+        f.player.window = nil
+        socket.push(row(201, text: "Live radio.", programmeStamp: false, atEpoch: Date().timeIntervalSince1970 - 7))
+        try await eventually("unseekable playback does not inherit a hold") { f.service.text == "Live radio." }
+    }
+
+    @MainActor static func noRepeatForMargin() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        f.player.program = false
+        f.player.behind = 15
+        f.player.window = 90...110
+        try await f.start()
+        let socket = f.network.sockets[0]
+        socket.push(row(203, text: "On screen now.", programmeStamp: false, atEpoch: Date().timeIntervalSince1970 - 15))
+        try await eventually("a line is on screen") { f.service.text == "On screen now." }
+        f.player.window = 70...115
+        socket.push(row(204, text: "More soon.", programmeStamp: false, atEpoch: Date().timeIntervalSince1970 - 12))
+        try await Task.sleep(for: .milliseconds(250))
+        try check(f.player.seeks.isEmpty && f.service.text == "On screen now.", "a margin-only rewind must not replay the first line")
+        f.player.now = 103.2
+        try await eventually("the next line stays at its source time") { f.service.text == "More soon." }
+    }
+
+    @MainActor static func refusedOffsetSeek() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        f.player.program = false
+        f.player.behind = 15
+        f.player.window = 70...115
+        try await f.start()
+        try await eventually("a seek is requested") { f.player.pendingSeek != nil }
+        f.player.pendingSeek = nil
+        f.player.lateSeekCompletion?()
+        f.network.sockets[0].push(row(202, text: "Still live.", programmeStamp: false, atEpoch: Date().timeIntervalSince1970 - 15))
+        try await eventually("no invented hold for a seek that did not move") { f.service.text == "Still live." }
     }
 
     @MainActor static func seekPlacement() async throws {

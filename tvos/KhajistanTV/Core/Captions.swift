@@ -814,6 +814,29 @@ enum CaptionRules {
     }
 }
 
+/// AVPlayer may keep reporting its configured offset even after it moves
+/// the picture. Preserve the time of the live edge across an actual rewind.
+/// Programme dates never need this estimate.
+struct CaptionSeekClock {
+    private var edge: (media: Double, uptime: Double)?
+
+    mutating func landed(from: Double, to: Double, previousHold: Double,
+                         requested: Double, started: Double, finished: Double) {
+        let movement = from - to
+        guard movement.isFinite, movement > 0, movement <= requested + 1,
+              previousHold.isFinite, previousHold >= 0,
+              finished >= started, finished - started <= 8 else { return }
+        edge = (from + previousHold, started)
+    }
+
+    func hold(media: Double, reported: Double, uptime: Double) -> Double {
+        guard let edge, uptime >= edge.uptime else { return reported }
+        let measured = edge.media + (uptime - edge.uptime) - media
+        guard measured.isFinite, measured >= 0, measured <= CaptionRules.holdMax else { return reported }
+        return max(reported, measured)
+    }
+}
+
 /// A bounded live display queue. Source anchors remain independent of reading-time padding.
 /// Only unseen text can be combined or shed; the caption being read is never cut short.
 struct CaptionTimeline {

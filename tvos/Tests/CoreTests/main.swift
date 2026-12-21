@@ -5377,12 +5377,38 @@ func readingIssueOrder() throws {
     // Solar Hijri dates: Esfand 1349 comes before Farvardin 1350.
     try expectEqual(run(["1350-01-05", "1349-12-20", "1350-02-01"], ids: ["1350-01-05", "1349-12-20", "1350-02-01"]),
                     ["1349-12-20", "1350-01-05", "1350-02-01"])
-    // Left alone: two issues, a title with its own order table on the site, and labels with no order in them.
+    // Left alone: two issues, and labels with no order in them.
     try expectEqual(run(["1976", "1973"]), ["1976", "1973"])
-    try expectEqual(run(["1976", "1973", "1974"], members: ["oak-roman"]), ["1976", "1973", "1974"])
     try expectEqual(run(["Red", "Blue", "Green"]), ["Red", "Blue", "Green"])
     // An issue number is not a year: "No. 1975" does not date an issue.
     try expectEqual(run(["No. 1975", "No. 1973", "No. 1974"]), ["No. 1975", "No. 1973", "No. 1974"])
+
+    // Titles with a table of their own. Each expectation is the site's rrOrderIssues run on the same ids.
+    func table(_ slug: String, _ ids: [String]) -> [String] {
+        let issues = ids.enumerated().map { RRIssue(slug: slug, id: $1, label: $1, pages: 4, index: $0) }
+        return RRIssueOrder.ordered(issues, memberSlugs: [slug]).map(\.id)
+    }
+    // Tamasha by running number; an id the table does not read goes last. Two issues are sorted too.
+    try expectEqual(table("tamasha", ["5-abcdef-229", "1-abcdef-3", "x", "3-abcdef-120"]), ["1-abcdef-3", "3-abcdef-120", "5-abcdef-229", "x"])
+    try expectEqual(table("tamasha", ["2-abcdef-9", "1-abcdef-3"]), ["1-abcdef-3", "2-abcdef-9"])
+    // Khandaniha: in folder 11 file 1 is year 12's No. 1, so it follows No. 106; the essay comes after the issues.
+    try expectEqual(table("khandaniha", ["u828fa0", "11-abcdef-1", "11-abcdef-106", "sal2-sh005", "nope"]),
+                    ["sal2-sh005", "11-abcdef-106", "11-abcdef-1", "u828fa0", "nope"])
+    // Devta: Omar Ali Khan's dg-0023 is Part 2 and dg-0013 Part 34; a number not in his table goes last.
+    try expectEqual(table("devta", ["oak-digests-oak-dg-0013", "part-04", "oak-digests-oak-dg-9999", "oak-digests-oak-dg-0023"]),
+                    ["oak-digests-oak-dg-0023", "part-04", "oak-digests-oak-dg-0013", "oak-digests-oak-dg-9999"])
+    // Tintin: the folder suffix is the volume's place, not its year (__2 is year 5, __1 year 8); dated issues after.
+    try expectEqual(table("tintin-arabic", ["no0001", "2008-10-11", "no0001__9", "no0040", "no0001__2", "no0001__1"]),
+                    ["no0001__2", "no0001__1", "no0040", "no0001", "2008-10-11", "no0001__9"])
+    // Kayhan Bacheha: era before number, so our 1358 No. 500 follows the new series' No. 102.
+    try expectEqual(table("keyhan-bacheha", ["kb-1358-01-01-n500", "qabl-az-enqelab-722", "baad-az-enqelab-102", "kb-1349-10-27-n722"]),
+                    ["qabl-az-enqelab-722", "kb-1349-10-27-n722", "baad-az-enqelab-102", "kb-1358-01-01-n500"])
+    // Omar Ali Khan's magazines: printed dates first, then the issues that print none, by catalogue number.
+    try expectEqual(table("oak-roman", ["oak-dg-0001", "oak-dg-0003", "1968-12", "oak-dg-0002"]), ["1968-12", "oak-dg-0002", "oak-dg-0003", "oak-dg-0001"])
+    // Ankabut: the loose year-2 copy of serial 3 sits just after the bound one.
+    try expectEqual(table("ankabut", ["44", "u442603-ud17ae3-3", "3", "zz"]), ["3", "u442603-ud17ae3-3", "44", "zz"])
+    // The same ids on a title with no table are left alone.
+    try expectEqual(table("t", ["5-abcdef-229", "1-abcdef-3", "x", "3-abcdef-120"]), ["5-abcdef-229", "1-abcdef-3", "x", "3-abcdef-120"])
 }
 
 func readingPaths() throws {

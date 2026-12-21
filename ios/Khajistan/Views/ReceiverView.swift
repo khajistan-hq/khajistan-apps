@@ -213,6 +213,7 @@ private struct LiveSection: View {
     @AppStorage("kj.extendedAtlas") private var extended = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalClass
     @State private var composed: ComposedMap?
     @State private var mapError: String?
     @State private var selected = UserDefaults.standard.string(forKey: "kjregion") ?? "indus"
@@ -232,8 +233,11 @@ private struct LiveSection: View {
     private var index: ReceiverIndex? { model.receiver.index }
 
     /// iPad: the map beside a 400 pt list. At accessibility text sizes that column breaks the
-    /// region's name mid-word, so the list goes under the map as on a phone.
-    private var sideBySide: Bool { sizeClass == .regular && !typeSize.isAccessibilitySize }
+    /// region's name mid-word, so the list goes under the map as on a phone. A large iPhone on
+    /// its side is regular width too, but its page shares the screen with the set.
+    private var sideBySide: Bool {
+        sizeClass == .regular && verticalClass != .compact && !typeSize.isAccessibilitySize
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -255,6 +259,10 @@ private struct LiveSection: View {
             // A region tapped on a phone: its name and its channels come up whole under the set.
             .onChange(of: taps) {
                 guard !sideBySide else { return }
+                // Off at accessibility sizes, the tap turns the set on and ReceiverView brings the
+                // set into view; scrolling to the list first moved the page down and back up.
+                let turningOn = model.tuner.source == nil && typeSize.isAccessibilitySize && verticalClass != .compact
+                guard !turningOn else { return }
                 withAnimation(.kj) { proxy.scrollTo(Self.regionAnchor, anchor: .top) }
             }
         }

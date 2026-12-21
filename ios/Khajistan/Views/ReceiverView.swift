@@ -259,10 +259,6 @@ private struct LiveSection: View {
             // A region tapped on a phone: its name and its channels come up whole under the set.
             .onChange(of: taps) {
                 guard !sideBySide else { return }
-                // Off at accessibility sizes, the tap turns the set on and ReceiverView brings the
-                // set into view; scrolling to the list first moved the page down and back up.
-                let turningOn = model.tuner.source == nil && typeSize.isAccessibilitySize && verticalClass != .compact
-                guard !turningOn else { return }
                 withAnimation(.kj) { proxy.scrollTo(Self.regionAnchor, anchor: .top) }
             }
         }
@@ -359,16 +355,18 @@ private struct LiveSection: View {
     /// lesson). The region on the set moves to its next channel; another region starts on one of
     /// its channels of the Surf medium, drawn at random as Surf draws.
     private func choose(_ id: String) {
-        taps += 1
-        tune(region: id)
-        guard id != selected else { return }
-        selected = id
-    }
-
-    private func tune(region id: String) {
+        // Off at accessibility sizes, a tap that turns the set on is followed by ReceiverView
+        // bringing the set into view; scrolling to the list first moved the page down and back
+        // up. The list scroll waits, and runs only if no channel came on (a region with cameras
+        // only, or a list that did not load).
+        let turningOn = model.tuner.source == nil && typeSize.isAccessibilitySize && verticalClass != .compact
+        if !turningOn { taps += 1 }
         Task {
             await model.tuner.selectRegion(id, allowSelection: { model.tab == .receiver })
+            if turningOn && model.tuner.source == nil { taps += 1 }
         }
+        guard id != selected else { return }
+        selected = id
     }
 
     // MARK: The region

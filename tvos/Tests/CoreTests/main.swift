@@ -7205,7 +7205,51 @@ func afterHoursCarriesNoCaptions() throws {
     try expect(StationClock.carriesCaptions(old, number: 1), "number 1 alone is not After Hours")
 }
 
+/// The Lost Lollywood Soundtracks fade at a handover (owner, 2026-12-21: "i need fade between the
+/// files playing on the lollywood soundtracks channel on the transmission so they dont abruptly
+/// stop before a new track starts"; the website's attachHandoverFade, archive PR 328). Figures
+/// written here, not read from HandoverFade: 3 s out before the music ends, 1.5 s in.
+func handoverFadeOnlyOnTheSoundtracks() throws {
+    func air(_ show: String, cleanEnd: Double?, seekTo: Double = 0) -> OnAir {
+        let p = Programming.Programme(id: "tv-yh-x", title: "x", seconds: 200, nominal_minutes: nil, clean_start: nil,
+                                      clean_end: cleanEnd, show: show, channel: 6, play_url: nil, audio_only: true,
+                                      custodian: nil, transfer: nil, work_kind: nil, country: nil, description: nil,
+                                      subtitle_url: nil)
+        return OnAir(channelId: "ch6", date: "2026-12-21",
+                     slot: Programming.Slot(start: "00:00", start_minute: 0, minutes: 1440, show: show, programmes: [0]),
+                     rosterIndex: 0, show: Programming.Show(slug: show, name: show, line: nil, channel: "ch6"),
+                     programmeId: p.id, programme: p, into: 0, seekTo: seekTo, startLabel: "00:00", endLabel: "24:00")
+    }
+    let soundtrack = air("lollywood-soundtracks", cleanEnd: 20)
+    // The fade-out ends where the music does: the file's end less its dead air.
+    try expectEqual(HandoverFade.tail(soundtrack), 20)
+    try expectEqual(HandoverFade.tail(air("lollywood-soundtracks", cleanEnd: nil)), 0)
+    // A handover fades in over 1.5 s, also when the file joins the clock past its head: the
+    // website's fade-in keyed on the start position and never fired (refute, 2026-12-21).
+    try expectEqual(HandoverFade.fadeIn(soundtrack, handover: true), 1.5)
+    try expectEqual(HandoverFade.fadeIn(air("lollywood-soundtracks", cleanEnd: 20, seekTo: 37), handover: true), 1.5)
+    // A viewer tuning in gets the player's own ramp, not the handover's.
+    try expectEqual(HandoverFade.fadeIn(soundtrack, handover: false), nil)
+    // No other show fades: a reading or a noha ends on its own last word.
+    let other = air("state-tv", cleanEnd: 20)
+    try expectEqual(HandoverFade.tail(other), nil)
+    try expectEqual(HandoverFade.fadeIn(other, handover: true), nil)
+    // A 200 s file with 20 s of dead air: the music ends at 180, so the fade runs 177 to 180.
+    try expectEqual(HandoverFade.outRamp(at: 176.9, duration: 200, tail: 20), nil)
+    try expectEqual(HandoverFade.outRamp(at: 177, duration: 200, tail: 20), 3)
+    try expectEqual(HandoverFade.outRamp(at: 179.5, duration: 200, tail: 20), 0.5)
+    // The dead air after it stays silent up to the handover.
+    try expectEqual(HandoverFade.outRamp(at: 190, duration: 200, tail: 20), 0)
+    // No dead air: the fade runs over the file's own last 3 s.
+    try expectEqual(HandoverFade.outRamp(at: 196.9, duration: 200, tail: 0), nil)
+    try expectEqual(HandoverFade.outRamp(at: 198, duration: 200, tail: 0), 2)
+    // A length not yet known never fades.
+    try expectEqual(HandoverFade.outRamp(at: 0, duration: .nan, tail: 0), nil)
+    try expectEqual(HandoverFade.outRamp(at: 0, duration: 0, tail: 0), nil)
+}
+
 let tests: [(String, () throws -> Void)] = [
+    ("Handover fade: only the soundtracks, keyed on the handover", handoverFadeOnlyOnTheSoundtracks),
     ("Pics/Vids held to videos drops every photo", pnvVideosOnlyDropsEveryPhoto),
     ("programmeDecodesRomanTitleAndYear", programmeDecodesRomanTitleAndYear),
     ("filmControlRowOffersPlayAndPiP", filmControlRowOffersPlayAndPiP),

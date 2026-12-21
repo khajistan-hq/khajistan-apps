@@ -34,6 +34,14 @@ final class PlayerController {
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
     /// A new signal starts silent and its sound comes up once it is actually playing.
     @ObservationIgnored private var fadeInPending = false
+    /// How long that fade-in takes: 0.9 s, or HandoverFade's at a handover onto a show that fades.
+    @ObservationIgnored private var fadeInSeconds = PlayerController.rampIn
+    private static let rampIn = 0.9
+    /// The dead air at the end of a file whose sound fades out before it (HandoverFade), else nil.
+    @ObservationIgnored private var fadeTail: Double?
+    /// Set once that fade-out has begun: no fade-in brings the sound back up after it.
+    @ObservationIgnored private var fadingOut = false
+    @ObservationIgnored private var tailObserver: Any?
     /// What `attach` was last asked to play, and when: a network failure retunes it once.
     @ObservationIgnored private var tuned: Tuned?
     /// When the last retune was: a failure within `retuneSpacing` of it is shown, not retuned.
@@ -46,7 +54,7 @@ final class PlayerController {
     private static let retuneSpacing: Duration = .seconds(60)
 
     private struct Tuned {
-        let url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool, fadeIn: Bool
+        let url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool, fadeIn: Bool, fadeTail: Double?
         let at = ContinuousClock.now
     }
 
@@ -88,9 +96,15 @@ final class PlayerController {
     /// card says; a recording (a mix, a clip) passes false.
     /// `fadeIn` false starts at full volume: the 0.9 s ramp is the Receiver's channel change, and
     /// on a six-second reel it is a third of the clip spoken too quietly.
-    func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool = true, fadeIn: Bool = true) {
+    /// `fadeTail` fades the sound out before the file's last `fadeTail` seconds of dead air, and
+    /// `fadeInOver` sets how long the fade-in takes (HandoverFade); nil is 0.9 s.
+    func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool = true, fadeIn: Bool = true,
+                fadeTail: Double? = nil, fadeInOver: Double? = nil) {
         nowPlayingSubtitle = subtitle
-        tuned = Tuned(url: url, seekTo: seekTo, title: title, subtitle: subtitle, isLive: isLive, fadeIn: fadeIn)
+        tuned = Tuned(url: url, seekTo: seekTo, title: title, subtitle: subtitle, isLive: isLive, fadeIn: fadeIn, fadeTail: fadeTail)
+        self.fadeTail = fadeTail
+        fadeInSeconds = fadeInOver ?? Self.rampIn
+        fadingOut = false
         retunedAt = nil
         retunePending = false
         // A stored programme or clip on the database's storage plays by the route that answers.
@@ -158,6 +172,7 @@ final class PlayerController {
         player.volume = fadeIn ? 0 : 1
         fadeInPending = fadeIn
         player.replaceCurrentItem(with: item)
+        if let fadeTail { watchTail(fadeTail, generation: gen) }
         if start == nil { player.play() }
 
         timeoutTask = Task { [weak self] in
@@ -171,6 +186,21 @@ final class PlayerController {
             MPMediaItemPropertyArtist: subtitle ?? "Khajistan",
             MPNowPlayingInfoPropertyIsLiveStream: isLive
         ]
+    }
+
+    /// Four times a second, from the item's own clock: once the file is `HandoverFade.outSeconds`
+    /// from the end of its music, the sound goes down to nothing by then. Ramped, so the coarse
+    /// tick is not heard as steps.
+    private func watchTail(_ tail: Double, generation gen: Int) {
+        tailObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
+            Task { @MainActor in
+                guard let self, gen == self.generation, !self.fadingOut, let item = self.player.currentItem,
+                      let left = HandoverFade.outRamp(at: time.seconds, duration: item.duration.seconds, tail: tail) else { return }
+                self.fadingOut = true
+                self.fadeInPending = false
+                await self.ramp(to: 0, over: left)
+            }
+        }
     }
 
     func pause() {
@@ -274,9 +304,10 @@ final class PlayerController {
             retunePending = false
             state = .playing
             updateNowPlayingRate(1)
+            // Not once the file is fading out to its handover: the sound stays down.
             if fadeInPending {
                 fadeInPending = false
-                Task { await ramp(to: 1, over: 0.9) }
+                if !fadingOut { Task { await ramp(to: 1, over: fadeInSeconds) } }
             }
         case .waitingToPlayAtSpecifiedRate:
             switch state {
@@ -367,7 +398,7 @@ final class PlayerController {
             // the song that was showing goes back (a live channel re-sends it only when it changes).
             let line = Self.active === self ? MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtist] as? String : nil
             self.attach(url: tuned.url, seekTo: seekTo, title: tuned.title, subtitle: tuned.subtitle,
-                        isLive: tuned.isLive, fadeIn: tuned.fadeIn)
+                        isLive: tuned.isLive, fadeIn: tuned.fadeIn, fadeTail: tuned.fadeTail)
             if let line { self.showSong(line) }
             self.retunedAt = .now
             // The clock keeps the first tuning's start, so a later retune lands live too.
@@ -439,5 +470,7 @@ final class PlayerController {
         endObserver = nil
         if let token = failObserver { NotificationCenter.default.removeObserver(token) }
         failObserver = nil
+        if let token = tailObserver { player.removeTimeObserver(token) }
+        tailObserver = nil
     }
 }

@@ -1,0 +1,89 @@
+import AVFoundation
+import Foundation
+
+// Drives the app's own PlayerController through the Lost Lollywood Soundtracks fade
+// (HandoverFade) on the 180 s tone that ../PlayerStall serves. One PASS or FAIL line per case,
+// non-zero exit on any FAIL. Figures are written here, not read from HandoverFade.
+//   ios/Tests/PlayerFade/run.sh ios|tvos [SIMULATOR_UDID] [REPO_ROOT]
+
+@MainActor func wait(_ seconds: Double, _ condition: () -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+    return condition()
+}
+
+@main
+struct FadeHarness {
+    @MainActor static func main() async {
+        let tone = URL(string: CommandLine.arguments[1] + "/tone.mp3")!
+        var failures = 0
+        func report(_ ok: Bool, _ what: String) {
+            print((ok ? "PASS " : "FAIL ") + what)
+            if !ok { failures += 1 }
+        }
+        func started(_ player: PlayerController, _ name: String) async {
+            guard await wait(20, { player.state == .playing }) else {
+                print("ERROR \(name) never played (state: \(player.state))")
+                exit(2)
+            }
+        }
+        /// The player's volume once its clock reaches `second`.
+        func volume(_ player: PlayerController, at second: Double) async -> Float {
+            _ = await wait(15, { player.player.currentTime().seconds >= second })
+            return player.player.volume
+        }
+
+        // The last 5 s of the file are dead air, so the music ends at 175 s and the sound goes
+        // down over 172 to 175 s.
+        let out = PlayerController()
+        out.attach(url: tone, seekTo: 168, title: "out", subtitle: nil, isLive: false, fadeTail: 5)
+        await started(out, "fade-out")
+        let before = await volume(out, at: 171.5)
+        let mid = await volume(out, at: 173.8)
+        let ended = await volume(out, at: 175.4)
+        let dead = await volume(out, at: 178)
+        report(before > 0.95, "full before the fade-out (volume \(before) at 171.5 s)")
+        report(mid > 0.05 && mid < 0.8, "on its way down 1.2 s before the music ends (volume \(mid) at 173.8 s)")
+        report(ended < 0.01, "silent once the music ends (volume \(ended) at 175.4 s)")
+        report(dead < 0.01, "the dead air after it stays silent (volume \(dead) at 178 s)")
+        out.stop()
+
+        // A Pause and Play inside the fade-out: the Play's fade-in must not bring the sound back
+        // up for the file's last seconds.
+        let held = PlayerController()
+        held.attach(url: tone, seekTo: 168, title: "held", subtitle: nil, isLive: false, fadeTail: 5)
+        await started(held, "pause in the fade")
+        _ = await volume(held, at: 173)
+        held.pause()
+        try? await Task.sleep(for: .milliseconds(500))
+        held.resume()
+        await started(held, "resume in the fade")
+        try? await Task.sleep(for: .milliseconds(1200))
+        report(held.player.volume < 0.01, "a Play inside the fade-out leaves the sound down (volume \(held.player.volume))")
+        held.stop()
+
+        // A handover onto a soundtrack comes up over 1.5 s; a tune-in keeps the player's own
+        // ramp (0.9 s on the iPhone, 0.5 s on the Apple TV), from wherever the file starts.
+        let next = PlayerController()
+        next.attach(url: tone, seekTo: 30, title: "next", subtitle: nil, isLive: false, fadeTail: 0, fadeInOver: 1.5)
+        await started(next, "handover")
+        try? await Task.sleep(for: .milliseconds(800))
+        let rising = next.player.volume
+        try? await Task.sleep(for: .milliseconds(1200))
+        let risen = next.player.volume
+        report(rising > 0.2 && rising < 0.85, "a handover fades in over 1.5 s (volume \(rising) at 0.8 s)")
+        report(risen > 0.99, "and is full by 2 s (volume \(risen))")
+        next.stop()
+
+        let tuned = PlayerController()
+        tuned.attach(url: tone, seekTo: 30, title: "tune-in", subtitle: nil, isLive: false, fadeTail: 0)
+        await started(tuned, "tune-in")
+        try? await Task.sleep(for: .milliseconds(1200))
+        report(tuned.player.volume > 0.99, "a tune-in is full within its own ramp (volume \(tuned.player.volume) at 1.2 s)")
+        tuned.stop()
+        exit(failures == 0 ? 0 : 1)
+    }
+}

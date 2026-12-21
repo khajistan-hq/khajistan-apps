@@ -1172,3 +1172,44 @@ struct GuideCell: Equatable, Sendable {
         programmes - (slots[named].isOffAir ? 0 : 1)
     }
 }
+
+/// The fade at a handover on the Lost Lollywood Soundtracks (owner, 2026-12-21: "i need fade
+/// between the files playing on the lollywood soundtracks channel on the transmission so they
+/// dont abruptly stop before a new track starts"). The website's attachHandoverFade (archive
+/// PR 328): the soundtracks are cut out of films and most stop mid-note, so the outgoing file
+/// fades out over the 3 s before its music ends and the next fades in over 1.5 s. The fade lives
+/// inside each file's own running time: the handover is not moved. Only this show: a reading or
+/// a noha ends on its own last word, and a fade there would clip it.
+enum HandoverFade {
+    static let shows: Set<String> = ["lollywood-soundtracks"]
+    static let outSeconds = 3.0
+    static let inSeconds = 1.5
+
+    private static func fades(_ air: OnAir) -> Bool {
+        (air.programme?.show ?? air.show?.slug).map(shows.contains) ?? false
+    }
+
+    /// The seconds of dead air at the end of a programme whose sound fades out (its `clean_end`,
+    /// which on a sound-only file marks silence), or nil for a programme that does not fade.
+    static func tail(_ air: OnAir) -> Double? {
+        fades(air) ? max(0, air.programme?.clean_end ?? 0) : nil
+    }
+
+    /// How long the sound takes to come up: `inSeconds` at a handover onto a programme that
+    /// fades, nil (the player's own ramp) on a tune-in or any other show. Keyed on the handover,
+    /// never on where the file starts: the next file can join the clock past its head, and the
+    /// website's fade-in that read the start position never fired.
+    static func fadeIn(_ air: OnAir, handover: Bool) -> Double? {
+        handover && fades(air) ? inSeconds : nil
+    }
+
+    /// At `t` seconds into a file `duration` long whose last `tail` seconds are dead air: nil
+    /// before the fade-out, else the seconds left to bring the sound to nothing over (0 once the
+    /// music has ended, so the dead air stays silent). A length not yet known never fades.
+    static func outRamp(at t: Double, duration: Double, tail: Double) -> Double? {
+        guard duration.isFinite, duration > 0, t.isFinite else { return nil }
+        let end = duration - tail
+        guard t >= end - outSeconds else { return nil }
+        return max(0, end - t)
+    }
+}

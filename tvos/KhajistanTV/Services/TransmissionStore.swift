@@ -515,7 +515,7 @@ final class TransmissionStore {
         next.stop()
         next.holdsSound = true
         next.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
-                    listen: Self.dancerMayListen(air, channel: target))
+                    listen: Self.dancerMayListen(air, channel: target), fadeTail: HandoverFade.tail(air))
         return PendingSwitch(channel: target, air: air, generation: gen)
     }
 
@@ -602,7 +602,9 @@ final class TransmissionStore {
         await play(air, generation: gen)
     }
 
-    private func play(_ air: OnAir, generation gen: Int) async {
+    /// `handover` is true only when the programme before it on this channel has just ended: the
+    /// sound then comes up as HandoverFade says, and a tune-in keeps the player's own ramp.
+    private func play(_ air: OnAir, generation gen: Int, handover: Bool = false) async {
         #if DEBUG
         // With a schedule file there is no account: the overlay is drawn over no picture.
         // `-kjtransmissionpicture YES` plays the UI tests' own video file (Fixtures/recorded/media)
@@ -629,7 +631,8 @@ final class TransmissionStore {
             }
         }
         player.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
-                      listen: Self.dancerMayListen(air, channel: channelNumber))
+                      listen: Self.dancerMayListen(air, channel: channelNumber),
+                      fadeTail: HandoverFade.tail(air), fadeInOver: HandoverFade.fadeIn(air, handover: handover))
         phase = .onAir(air)
         watchSlotEnd(air, generation: gen)
         watchForCue(air, generation: gen)
@@ -706,7 +709,7 @@ final class TransmissionStore {
             }
             if held != nil, incoming.state != .idle { incoming.stop() }
             player.state = .tuning
-            await play(next, generation: gen)
+            await play(next, generation: gen, handover: true)
         } else {
             if held != nil, incoming.state != .idle { incoming.stop() }
             goOffAir(p, channelId: current.channelId, at: now, generation: gen)
@@ -739,8 +742,10 @@ final class TransmissionStore {
         guard behind.state == .idle || behind.cued else { return }
         if behind.state != .idle { behind.stop() }
         behind.holdsSound = true
+        // A cue is only ever the programme after this one: it comes on at a handover.
         behind.attach(url: url, seekTo: next.seekTo, title: nowPlayingTitle(next), subtitle: next.show?.name,
-                      listen: Self.dancerMayListen(next, channel: channelNumber), cue: true)
+                      listen: Self.dancerMayListen(next, channel: channelNumber), cue: true,
+                      fadeTail: HandoverFade.tail(next), fadeInOver: HandoverFade.fadeIn(next, handover: true))
         cue = (next, gen)
     }
 

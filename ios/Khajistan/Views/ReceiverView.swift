@@ -397,8 +397,16 @@ private struct LiveSection: View {
         VStack(alignment: .leading, spacing: 12) {
             HouseRule()
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                // At accessibility sizes the native name takes its own line: beside it, the
+                // English name had half the width and broke mid-word ("JAZI- / RAT AL-").
+                let nameLayout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+                nameLayout {
+                    // A single word wider than the screen (PASHTUNISTAN on an SE) shrinks
+                    // rather than breaking mid-word.
                     Text(regionLabel).kjDisplay(KJType.headline, tracking: -0.04).lineLimit(2)
+                        .minimumScaleFactor(0.7)
                         .accessibilityAddTraits(.isHeader)
                     // Native script is never letter-spaced: tracking breaks the joins.
                     if let native = model.receiver.nativeName(for: selected) {

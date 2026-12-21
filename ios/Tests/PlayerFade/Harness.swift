@@ -115,6 +115,29 @@ struct FadeHarness {
         report(stopped > 0.05 && windowEnd < 0.01,
                "a window Pause in the fade-out still ends silent (volume \(stopped) at the Pause, \(windowEnd) at 175.4 s)")
         window.stop()
+
+        // The strip's end handing over a file still in its music (TransmissionStore.watchSlotEnd):
+        // down to nothing over 3 s, only ever down, and the next programme on the same player
+        // still comes up.
+        let strip = PlayerController()
+        strip.attach(url: tone, seekTo: 168, title: "strip", subtitle: nil, isLive: false, fadeTail: 5)
+        await started(strip, "strip end")
+        _ = await volume(strip, at: 169.5)
+        strip.fadeToHandover(over: 3)
+        var rose = false, last = strip.player.volume
+        _ = await wait(3.2, {
+            let now = strip.player.volume
+            if now > last + 0.001 { rose = true }
+            last = now
+            return false
+        })
+        let afterStrip = strip.player.volume
+        report(!rose && afterStrip < 0.01, "a strip's end fades its file out in 3 s, never rising (volume \(afterStrip) at 3.2 s)")
+        strip.attach(url: tone, seekTo: 30, title: "after strip", subtitle: nil, isLive: false, fadeTail: 0, fadeInOver: 1.5)
+        await started(strip, "after strip")
+        try? await Task.sleep(for: .milliseconds(2000))
+        report(strip.player.volume > 0.99, "and the next programme on that player comes up (volume \(strip.player.volume) at 2 s)")
+        strip.stop()
         #endif
 
         let tuned = PlayerController()

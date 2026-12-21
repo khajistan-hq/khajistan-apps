@@ -224,16 +224,24 @@ final class PlayerController {
 
     /// The fade-out for a handover the file's own end does not make (the strip's end, on the
     /// Apple TV's slot watch): down to nothing over `seconds`, and no fade-in lifts it after.
-    func fadeToHandover(over seconds: Double) async {
+    /// The flags are set now; the ramp is dropped if a new signal is attached before it starts.
+    func fadeToHandover(over seconds: Double) {
         fadingOut = true
         fadeInPending = false
-        await ramp(to: 0, over: seconds)
+        let gen = generation
+        Task {
+            guard gen == generation else { return }
+            await ramp(to: 0, over: seconds)
+        }
     }
 
     /// The sound comes up, unless the file is already fading out to its handover.
     private func rampUp() {
-        guard !fadingOut else { return }
-        Task { await ramp(to: 1, over: fadeInSeconds) }
+        // Read when the ramp starts, not when it is asked for: a fade-out that began in between wins.
+        Task {
+            guard !fadingOut else { return }
+            await ramp(to: 1, over: fadeInSeconds)
+        }
     }
 
     private func announce(title: String, subtitle: String?, isLive: Bool) {

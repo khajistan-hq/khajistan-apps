@@ -783,18 +783,20 @@ final class TransmissionStore {
         // A soundtrack still in its music at the strip's end (the clock counts each file without
         // its clean_end, the player plays it to its end, so the strip runs late) fades out over
         // the last seconds before it: the handover is at the same second either way.
+        // A second past the end, so the clock has the next strip by the time it is asked. Both
+        // waits run to fixed instants, so a watch that wakes late (the app was suspended) still
+        // hands over at once, as it did with one wait.
         let due = Double(left + 1)
         let lead = min(HandoverFade.outSeconds, due)
+        let handoverAt = ContinuousClock.now + .seconds(due)
         slotWatch = Task { [weak self] in
-            // A second past the end, so the clock has the next strip by the time it is asked.
-            try? await Task.sleep(for: .seconds(due - lead))
+            try? await Task.sleep(until: handoverAt - .seconds(lead))
             guard let self, !Task.isCancelled, gen == self.generation,
                   case .onAir(let fading) = self.phase, fading.slot == air.slot, fading.date == air.date else { return }
             if HandoverFade.tail(fading) != nil, self.player.state == .playing {
-                let player = self.player
-                Task { await player.fadeToHandover(over: lead) }
+                self.player.fadeToHandover(over: lead)
             }
-            try? await Task.sleep(for: .seconds(lead))
+            try? await Task.sleep(until: handoverAt)
             guard !Task.isCancelled, gen == self.generation,
                   case .onAir(let current) = self.phase, current.slot == air.slot, current.date == air.date else { return }
             // A task of its own: the handover replaces this watch, and a cancelled task cannot

@@ -308,7 +308,11 @@ final class PlayerController {
             // Not once the file is fading out to its handover: the sound stays down.
             if fadeInPending {
                 fadeInPending = false
-                if !fadingOut { Task { await ramp(to: 1, over: fadeInSeconds) } }
+                // Read when the ramp starts: a fade-out that began in between wins.
+                Task {
+                    guard !fadingOut else { return }
+                    await ramp(to: 1, over: fadeInSeconds)
+                }
             }
         case .waitingToPlayAtSpecifiedRate:
             switch state {

@@ -166,6 +166,7 @@ struct ReceiverDevice: View {
     @Environment(\.palette) private var palette
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalClass
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var tuner: ReceiverTuner { model.tuner }
     private var player: PlayerController { tuner.player }
@@ -173,7 +174,9 @@ struct ReceiverDevice: View {
 
     var body: some View {
         Group {
-            if sizeClass == .regular && verticalClass != .compact {
+            // At the accessibility sizes the column beside a 560 pt set held a few letters a line
+            // ("SURF- / ING…"), so there the words go under the set, as on a phone.
+            if sizeClass == .regular && verticalClass != .compact && !typeSize.isAccessibilitySize {
                 // An iPad: the set sits beside its words.
                 HStack(alignment: .top, spacing: 28) {
                     set.frame(width: 560)

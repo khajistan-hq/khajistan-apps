@@ -403,10 +403,7 @@ private struct LiveSection: View {
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                     : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
                 nameLayout {
-                    // A single word wider than the screen (PASHTUNISTAN on an SE) shrinks
-                    // rather than breaking mid-word.
                     Text(regionLabel).kjDisplay(KJType.headline, tracking: -0.04).lineLimit(2)
-                        .minimumScaleFactor(0.7)
                         .accessibilityAddTraits(.isHeader)
                     // Native script is never letter-spaced: tracking breaks the joins.
                     if let native = model.receiver.nativeName(for: selected) {

@@ -780,10 +780,22 @@ final class TransmissionStore {
     private func watchSlotEnd(_ air: OnAir, generation gen: Int) {
         slotWatch?.cancel()
         guard let left = StationClock.secondsLeft(in: air, at: Self.now()) else { return }
+        // A soundtrack still in its music at the strip's end (the clock counts each file without
+        // its clean_end, the player plays it to its end, so the strip runs late) fades out over
+        // the last seconds before it: the handover is at the same second either way.
+        let due = Double(left + 1)
+        let lead = min(HandoverFade.outSeconds, due)
         slotWatch = Task { [weak self] in
             // A second past the end, so the clock has the next strip by the time it is asked.
-            try? await Task.sleep(for: .seconds(left + 1))
+            try? await Task.sleep(for: .seconds(due - lead))
             guard let self, !Task.isCancelled, gen == self.generation,
+                  case .onAir(let fading) = self.phase, fading.slot == air.slot, fading.date == air.date else { return }
+            if HandoverFade.tail(fading) != nil, self.player.state == .playing {
+                let player = self.player
+                Task { await player.fadeToHandover(over: lead) }
+            }
+            try? await Task.sleep(for: .seconds(lead))
+            guard !Task.isCancelled, gen == self.generation,
                   case .onAir(let current) = self.phase, current.slot == air.slot, current.date == air.date else { return }
             // A task of its own: the handover replaces this watch, and a cancelled task cannot
             // finish the network calls tuning makes.

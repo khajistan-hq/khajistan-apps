@@ -48,8 +48,6 @@ final class PlayerController {
     /// How long that fade-in takes: 0.5 s, or HandoverFade's at a handover onto a show that fades.
     @ObservationIgnored private var fadeInSeconds = PlayerController.rampIn
     private static let rampIn = 0.5
-    /// The dead air at the end of a file whose sound fades out before it (HandoverFade), else nil.
-    @ObservationIgnored private var fadeTail: Double?
     /// Set once that fade-out has begun: no fade-in brings the sound back up after it.
     @ObservationIgnored private var fadingOut = false
     @ObservationIgnored private var tailObserver: Any?
@@ -111,7 +109,6 @@ final class PlayerController {
         cued = cue
         cueReady = false
         tuned = Tuned(url: url, seekTo: seekTo, title: title, subtitle: subtitle, isLive: isLive, listen: listen, live: live, fadeTail: fadeTail)
-        self.fadeTail = fadeTail
         fadeInSeconds = fadeInOver ?? Self.rampIn
         fadingOut = false
         retunedAt = nil
@@ -212,13 +209,25 @@ final class PlayerController {
     private func watchTail(_ tail: Double, generation gen: Int) {
         tailObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
             Task { @MainActor in
-                guard let self, gen == self.generation, !self.fadingOut, let item = self.player.currentItem,
+                guard let self, gen == self.generation, let item = self.player.currentItem,
                       let left = HandoverFade.outRamp(at: time.seconds, duration: item.duration.seconds, tail: tail) else { return }
+                // Once begun, it is started again only if a Pause cut it short (the PiP window's
+                // own Pause cancels the ramp and its Play cannot lift the sound): the rest of the
+                // way down from where it stopped.
+                if self.fadingOut, self.state != .playing || self.player.volume == 0 || self.fadeTask?.isCancelled == false { return }
                 self.fadingOut = true
                 self.fadeInPending = false
                 await self.ramp(to: 0, over: left)
             }
         }
+    }
+
+    /// The fade-out for a handover the file's own end does not make (the strip's end, on the
+    /// Apple TV's slot watch): down to nothing over `seconds`, and no fade-in lifts it after.
+    func fadeToHandover(over seconds: Double) async {
+        fadingOut = true
+        fadeInPending = false
+        await ramp(to: 0, over: seconds)
     }
 
     /// The sound comes up, unless the file is already fading out to its handover.

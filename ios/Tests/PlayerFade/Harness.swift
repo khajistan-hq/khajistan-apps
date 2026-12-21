@@ -30,9 +30,13 @@ struct FadeHarness {
                 exit(2)
             }
         }
-        /// The player's volume once its clock reaches `second`.
+        /// The player's volume once its clock reaches `second`. A clock that never gets there
+        /// is an error, not a silent reading.
         func volume(_ player: PlayerController, at second: Double) async -> Float {
-            _ = await wait(15, { player.player.currentTime().seconds >= second })
+            guard await wait(15, { player.player.currentTime().seconds >= second }) else {
+                print("ERROR the clock never reached \(second) s (at \(player.player.currentTime().seconds) s, state: \(player.state))")
+                exit(2)
+            }
             return player.player.volume
         }
 
@@ -77,6 +81,41 @@ struct FadeHarness {
         report(rising > 0.2 && rising < 0.85, "a handover fades in over 1.5 s (volume \(rising) at 0.8 s)")
         report(risen > 0.99, "and is full by 2 s (volume \(risen))")
         next.stop()
+
+        #if os(tvOS)
+        // The Apple TV's own handover: the next programme cued behind, silent, then the cut.
+        let cued = PlayerController()
+        cued.holdsSound = true
+        cued.attach(url: tone, seekTo: 30, title: "cued", subtitle: nil, isLive: false, cue: true, fadeTail: 0, fadeInOver: 1.5)
+        guard await wait(20, { cued.cueReady }) else {
+            print("ERROR the cue never loaded (state: \(cued.state))")
+            exit(2)
+        }
+        cued.go()
+        await started(cued, "cut")
+        try? await Task.sleep(for: .milliseconds(800))
+        let cut = cued.player.volume
+        report(cut > 0.2 && cut < 0.85, "a cut to a cued soundtrack fades in over 1.5 s (volume \(cut) at 0.8 s)")
+        cued.stop()
+
+        // The picture-in-picture window's own Pause and Play inside the fade-out: the Pause stops
+        // the ramp part-way, and the music must still reach silence by its end.
+        let window = PlayerController()
+        window.attach(url: tone, seekTo: 168, title: "window", subtitle: nil, isLive: false, fadeTail: 5)
+        await started(window, "window")
+        _ = await volume(window, at: 173.2)
+        window.followsWindow = true
+        window.player.pause()
+        window.follow(playing: false)
+        let stopped = window.player.volume
+        try? await Task.sleep(for: .milliseconds(500))
+        window.player.play()
+        window.follow(playing: true)
+        let windowEnd = await volume(window, at: 175.4)
+        report(stopped > 0.05 && windowEnd < 0.01,
+               "a window Pause in the fade-out still ends silent (volume \(stopped) at the Pause, \(windowEnd) at 175.4 s)")
+        window.stop()
+        #endif
 
         let tuned = PlayerController()
         tuned.attach(url: tone, seekTo: 30, title: "tune-in", subtitle: nil, isLive: false, fadeTail: 0)

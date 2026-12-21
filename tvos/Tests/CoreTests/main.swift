@@ -5348,6 +5348,43 @@ func readingCanonicalIssues() throws {
     }
 }
 
+func readingIssueOrder() throws {
+    func run(_ labels: [String], ids: [String]? = nil, members: [String] = ["t"]) -> [String] {
+        let issues = labels.enumerated().map { i, label in RRIssue(slug: "t", id: ids?[i] ?? "", label: label, pages: 4, index: i) }
+        let out = RRIssueOrder.ordered(issues, memberSlugs: members)
+        return out.map(\.label)
+    }
+    // 28 Cinema: the site lists it by date, not by the number in front.
+    try expectEqual(run(["5 (April May 1976)", "52 (July 1973)", "53 (March 1974)", "52 (August 1973)"]),
+                    ["52 (July 1973)", "52 (August 1973)", "53 (March 1974)", "5 (April May 1976)"])
+    let ordered = RRIssueOrder.ordered((0..<3).map { RRIssue(slug: "t", id: "", label: ["Jan 1975", "Jan 1973", "Jan 1974"][$0], pages: 1, index: $0) }, memberSlugs: ["t"])
+    try expectEqual(ordered.map(\.label), ["Jan 1973", "Jan 1974", "Jan 1975"])
+    try expectEqual(ordered.map(\.index), [0, 1, 2], "positions follow the new order")
+    // An undated issue goes last; at four of five dated (80%) the title is still put in date order.
+    try expectEqual(run(["Special", "June 1961", "Jan 1960", "Dec 1959", "March 1960"]),
+                    ["Dec 1959", "Jan 1960", "March 1960", "June 1961", "Special"])
+    // A label that is only digits is not a date: "1959" here leaves three of five dated, so nothing moves.
+    try expectEqual(run(["Special", "June 1961", "Jan 1960", "1959", "March 1960"]), ["Special", "June 1961", "Jan 1960", "1959", "March 1960"])
+    // Eleven of fourteen dated is under 80%: nothing moves. Twelve of fifteen is exactly 80%: date order.
+    let fourteen = (0..<11).map { "Jan \(1990 - $0)" } + ["A", "B", "C"]
+    try expectEqual(run(fourteen), fourteen)
+    let fifteen = (0..<12).map { "Jan \(1990 - $0)" } + ["A", "B", "C"]
+    try expectEqual(run(fifteen), (0..<12).map { "Jan \(1979 + $0)" } + ["A", "B", "C"])
+    // Too few dates: ids that are all plain numbers go in number order (No.9 before No.10).
+    try expectEqual(run(["10", "9", "2"], ids: ["10", "9", "2"]), ["2", "9", "10"])
+    // A bare four-digit id is neither a number (it could be a year) nor a date (it could be a number): it stays put.
+    try expectEqual(run(["1977", "1975", "1976"], ids: ["1977", "1975", "1976"]), ["1977", "1975", "1976"])
+    // Solar Hijri dates: Esfand 1349 comes before Farvardin 1350.
+    try expectEqual(run(["1350-01-05", "1349-12-20", "1350-02-01"], ids: ["1350-01-05", "1349-12-20", "1350-02-01"]),
+                    ["1349-12-20", "1350-01-05", "1350-02-01"])
+    // Left alone: two issues, a title with its own order table on the site, and labels with no order in them.
+    try expectEqual(run(["1976", "1973"]), ["1976", "1973"])
+    try expectEqual(run(["1976", "1973", "1974"], members: ["oak-roman"]), ["1976", "1973", "1974"])
+    try expectEqual(run(["Red", "Blue", "Green"]), ["Red", "Blue", "Green"])
+    // An issue number is not a year: "No. 1975" does not date an issue.
+    try expectEqual(run(["No. 1975", "No. 1973", "No. 1974"]), ["No. 1975", "No. 1973", "No. 1974"])
+}
+
 func readingPaths() throws {
     let plain = RRIssue(slug: "al-kawakib", id: "1960-01-26", label: "L", pages: 40, index: 0)
     try expectEqual(RRPath.endpoint(plain, page: 3), "al-kawakib/al-kawakib-1960-01-26-p003")
@@ -7490,6 +7527,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Reading Room: grouping, by hand", readingGroupingByHand),
     ("Reading Room: a bad feed row is dropped, not the feed", readingFeedRowsDecodeLeniently),
     ("Reading Room: canonical aliases and mixed storage", readingCanonicalIssues),
+    ("Reading Room: issue order follows the site", readingIssueOrder),
     ("Reading Room: where a page lives", readingPaths),
     ("Reading Room: the page server's answers and the access line", readingPageAnswers),
     ("Reading Room: batch answers", readingBatchAnswers),

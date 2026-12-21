@@ -389,8 +389,169 @@ enum RRCatalogue {
             }
         }
         let region = (head.collection_region ?? "").isEmpty ? "unknown" : head.collection_region!
+        let memberSlugs = members.map { $0.collection.collection_slug }
         return RRTitle(slug: cardSlug, name: name, native: native, region: region,
-                       memberSlugs: members.map { $0.collection.collection_slug }, issues: issues)
+                       memberSlugs: memberSlugs, issues: RRIssueOrder.ordered(issues, memberSlugs: memberSlugs))
+    }
+}
+
+// MARK: - Issue order
+
+/// JavaScript's \b is ASCII-only; the boundaries below spell that out so Persian letters behave as on the site.
+/// The order the site shows a title's issues in (rrOrderIssues -> rrOrderByIdShape, :2697). A title with at
+/// least 80% dated issues goes in date order, undated last; otherwise a title where 90% of the ids share one
+/// file-name shape goes in that shape's order; otherwise the order it came with stays. Order only: the site
+/// also rewrites the label of an id-shaped issue, and the app keeps its own labels.
+enum RRIssueOrder {
+    /// Titles the site orders with a table of their own (RR_ISSUE_ORDER, :2653). They keep the feed's order here.
+    static let tables: Set<String> = [
+        "keyhan-bacheha", "kayhan-salnameh", "ketabha-ye-mah", "chalangar", "nahid", "ankabut", "devta",
+        "oak-shikari", "oak-tiger", "oak-mujahid", "oak-shatir", "oak-sadiyon-ka-beta",
+        "oak-akhbar-e-jahan", "oak-chitrali", "oak-dhanak", "oak-digests", "oak-family", "oak-film-asia", "oak-hum-nashin",
+        "oak-international-film", "oak-palak", "oak-roman", "oak-rubi", "oak-shama", "oak-shama-delhi", "oak-show-business",
+        "oak-starlight", "oak-tv-times", "oak-ujala", "oak-waheed-murad", "oak-handbooks",
+        "tintin-arabic", "tintin-arabic-early", "khandaniha", "tamasha",
+    ]
+
+    static func ordered(_ issues: [RRIssue], memberSlugs: [String]) -> [RRIssue] {
+        guard issues.count >= 3, !memberSlugs.contains(where: tables.contains) else { return issues }
+        let n = Double(issues.count)
+        let shapes = issues.map { shape(id: $0.id, label: $0.label) }
+        let dates = issues.indices.map { i in shapes[i]?.date ?? date(id: issues[i].id, label: shapes[i]?.label ?? issues[i].label) }
+        var rows = Array(issues.indices)
+        if Double(dates.compactMap { $0 }.count) >= 0.8 * n {
+            rows.sort { a, b in
+                switch (dates[a], dates[b]) {
+                case let (x?, y?): return x != y ? x < y : a < b
+                case (.some, nil): return true
+                case (nil, .some): return false
+                case (nil, nil): return a < b
+                }
+            }
+        } else {
+            // The most common shape; a tie goes to the shape seen first, as Object.keys + a stable sort give.
+            var counts: [String: Int] = [:], seen: [String] = []
+            for k in shapes.compactMap({ $0 }) {
+                if counts[k.shape] == nil { seen.append(k.shape) }
+                counts[k.shape, default: 0] += 1
+            }
+            if let top = seen.max(by: { counts[$0]! < counts[$1]! || (counts[$0]! == counts[$1]! && seen.firstIndex(of: $0)! > seen.firstIndex(of: $1)!) }),
+               Double(counts[top]!) >= 0.9 * n {
+                let key = { (i: Int) -> Double? in shapes[i].flatMap { $0.shape == top ? $0.n : nil } }
+                rows.sort { a, b in
+                    switch (key(a), key(b)) {
+                    case let (x?, y?): return x != y ? x < y : a < b
+                    case (.some, nil): return true
+                    case (nil, .some): return false
+                    case (nil, nil): return a < b
+                    }
+                }
+            }
+        }
+        return rows.enumerated().map { position, i in
+            RRIssue(slug: issues[i].slug, id: issues[i].id, label: issues[i].label, pages: issues[i].pages, index: position)
+        }
+    }
+
+    // MARK: rrIdShape (:2667)
+
+    struct Shape { let shape: String; let n: Double; let label: String; let date: Double? }
+    private static let shMonths = ["Farvardin", "Ordibehesht", "Khordad", "Tir", "Mordad", "Shahrivar", "Mehr", "Aban", "Azar", "Dey", "Bahman", "Esfand"]
+    private static func re(_ p: String, _ o: NSRegularExpression.Options = []) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: o) }
+    private static let dateNo = re(#"^(\d{4})-(\d{2})-(\d{2})[-_]no0*(\d+)$"#)
+    private static let yearNo = [re(#"^t(1[234]\d\d)sh-(?:New-folder-[0-9a-f]+-)?0*(\d+)$"#, .caseInsensitive),
+                                 re(#"^(?:sal1[234]\d\d-)?sal(1[234]\d\d)[.-]sh0*(\d+)$"#, .caseInsensitive),
+                                 re(#"^(1[234]\d\d)-0*(\d+)$"#), re(#"^(1[234]\d\d)-(\d{3,4})-\d{1,2}$"#)]
+    private static let shDate = re(#"^(1[234]\d\d)-(\d{1,2})-(\d{1,2})$"#)
+    private static let noN = re(#"^no0*(\d+)$"#, .caseInsensitive)
+    private static let bareN = re(#"^0*(\d+)$"#)
+    private static let yearLike = re(#"^(1[89]|20)\d\d$"#)
+
+    private static func groups(_ r: NSRegularExpression, _ s: String) -> [String]? {
+        guard let m = r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
+        return (0..<m.numberOfRanges).map { Range(m.range(at: $0), in: s).map { String(s[$0]) } ?? "" }
+    }
+    private static func num(_ s: String) -> Double { Double(s) ?? 0 }
+
+    static func shape(id: String, label: String) -> Shape? {
+        if !label.isEmpty && label != id { return nil }
+        if let m = groups(dateNo, id) {
+            let d = utc(num(m[1]), num(m[2]) - 1, num(m[3]))
+            return Shape(shape: "date-no", n: d + num(m[4]), label: "\(m[1])-\(m[2])-\(m[3]) · No. \(Int(num(m[4])))", date: d)
+        }
+        if let m = yearNo.lazy.compactMap({ groups($0, id) }).first {
+            let y = num(m[1]), k = num(m[2])
+            return Shape(shape: "sh-year-no", n: y * 100000 + k, label: "\(Int(y)) · No. \(Int(k))", date: utc(y + 621, 2, 21) + k * 1000)
+        }
+        if let m = groups(shDate, id), let mo = Int(m[2]), let d = Int(m[3]), (1...12).contains(mo), (1...31).contains(d) {
+            let g = gregorian(jdn(Int(m[1])!, mo, d))
+            return Shape(shape: "sh-date", n: num(m[1]) * 10000 + Double(mo * 100 + d),
+                         label: "\(d) \(shMonths[mo - 1]) \(Int(m[1])!)", date: utc(Double(g.0), Double(g.1 - 1), Double(g.2)))
+        }
+        if let m = groups(noN, id) { return Shape(shape: "number", n: num(m[1]), label: "No. \(Int(num(m[1])))", date: nil) }
+        if let m = groups(bareN, id), groups(yearLike, id) == nil { return Shape(shape: "number", n: num(m[1]), label: id, date: nil) }
+        return nil
+    }
+
+    // MARK: rrIssueDate (:9332)
+
+    private static let monthDate = re(#"(?:^|[^0-9])(\d{4})-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?(?![0-9])"#)
+    private static let solarYear = re(#"(?:^|[^0-9])(1[2-4]\d{2})\s*(?:sh|s\.h\.|هـ ?ش)(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"#, .caseInsensitive)
+    private static let monthName = re(#"(?:^|[^a-z])(?:(\d{1,2})[\s_-]+)?(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|sep|oct|okt|nov|dec|des)[a-z]*\.?(?:[\s,_-]+(\d{1,2})(?![0-9]))?[\s,_-]+((?:1[89]|20)\d{2})(?![0-9])"#, .caseInsensitive)
+    private static let onlyDigits = re(#"^\d{1,5}$"#)
+    private static let issueNumber = re(#"(?:(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))nos?\.?|(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))issue|(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))number|#|_no|-no)\s*0*\d{1,5}"#, .caseInsensitive)
+    private static let bareYear = re(#"(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))(1[2-9]\d{2}|20\d{2})(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"#)
+    private static let months = ["jan": 0, "feb": 1, "mar": 2, "apr": 3, "may": 4, "mei": 4, "jun": 5, "jul": 6,
+                                 "aug": 7, "agu": 7, "sep": 8, "oct": 9, "okt": 9, "nov": 10, "dec": 11, "des": 11]
+    static let yearLo = 1830.0
+    static var yearHi: Double { Double(Calendar(identifier: .gregorian).dateComponents(in: TimeZone(identifier: "UTC")!, from: Date()).year! + 1) }
+    private static func jalali(_ y: Double) -> Bool { y >= 1200 && y <= 1500 }
+
+    static func date(id: String, label: String) -> Double? {
+        let hay = id + " " + label
+        if let m = groups(monthDate, hay) {
+            let y = num(m[1]), mo = num(m[2]), d = m[3].isEmpty ? 15 : num(m[3])
+            if jalali(y) {
+                let g = gregorian(jdn(Int(y), Int(mo), Int(d)))
+                return utc(Double(g.0), Double(g.1 - 1), Double(g.2))
+            }
+            if y >= yearLo && y <= yearHi { return utc(y, mo - 1, d) }
+        }
+        if let m = groups(solarYear, hay) { return utc(num(m[1]) + 621, 6, 1) }
+        if let m = groups(monthName, hay), let mo = months[m[2].lowercased()] {
+            let y = num(m[4]), day = num(!m[3].isEmpty ? m[3] : !m[1].isEmpty ? m[1] : "15")
+            if y >= yearLo && y <= yearHi && day >= 1 && day <= 31 { return utc(y, Double(mo), day) }
+        }
+        let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let bare = (groups(onlyDigits, trim(id)) != nil ? "" : id + " ") + (groups(onlyDigits, trim(label)) != nil ? "" : label)
+        let cleaned = issueNumber.stringByReplacingMatches(in: bare, range: NSRange(bare.startIndex..., in: bare), withTemplate: " ")
+        guard let m = groups(bareYear, cleaned) else { return nil }
+        let y = num(m[1])
+        if jalali(y) { return utc(y + 621, 6, 1) }
+        return y >= yearLo && y <= yearHi ? utc(y, 6, 1) : nil
+    }
+
+    // MARK: Calendars (:9297)
+
+    /// Date.UTC(y, m0, d) in milliseconds; a day past the month's end rolls over, as in JavaScript.
+    static func utc(_ y: Double, _ m0: Double, _ d: Double) -> Double {
+        let yy = Int(y) + Int(m0) / 12, mm = Int(m0) % 12 + 1
+        let a = (14 - mm) / 12, yr = yy + 4800 - a, mo = mm + 12 * a - 3
+        let jdnFirst = 1 + (153 * mo + 2) / 5 + 365 * yr + yr / 4 - yr / 100 + yr / 400 - 32045
+        return Double(jdnFirst - 2440588 + Int(d) - 1) * 86_400_000
+    }
+    static func jdn(_ jy: Int, _ jm: Int, _ jd: Int) -> Int {
+        let epbase = jy - (jy >= 0 ? 474 : 473), epyear = 474 + epbase % 2820
+        return jd + (jm <= 7 ? (jm - 1) * 31 : (jm - 1) * 30 + 6) + (epyear * 682 - 110) / 2816 + (epyear - 1) * 365
+            + epbase / 2820 * 1029983 + 1948320
+    }
+    static func gregorian(_ jdn: Int) -> (Int, Int, Int) {
+        let j = jdn + 32044, g = j / 146097, dg = j % 146097
+        let c = (dg / 36524 + 1) * 3 / 4, dc = dg - c * 36524
+        let b = dc / 1461, db = dc % 1461
+        let a = (db / 365 + 1) * 3 / 4, da = db - a * 365
+        let y = g * 400 + c * 100 + b * 4 + a, m = (da * 5 + 308) / 153 - 2, d = da - (m + 4) * 153 / 5 + 122
+        return (y - 4800 + (m + 2) / 12, (m + 2) % 12 + 1, d + 1)
     }
 }
 

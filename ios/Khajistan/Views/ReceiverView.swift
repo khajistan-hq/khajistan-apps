@@ -31,6 +31,17 @@ struct ReceiverView: View {
     /// The set's width beside the page on a phone on its side.
     private static let sideSetWidth: CGFloat = 320
     @Environment(\.verticalSizeClass) private var verticalClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var widthClass
+    private static let setAnchor = "receiverSet"
+
+    /// On, upright, at a standard text size or on an iPad: the set stays above the page. At the
+    /// accessibility sizes on a phone the set alone is taller than half an iPhone SE, so pinned it
+    /// left the page a 110 pt window; there it stays in the page, where it sits when off.
+    private var docked: Bool {
+        model.tuner.source != nil && verticalClass != .compact
+            && (!typeSize.isAccessibilitySize || widthClass == .regular)
+    }
 
     var body: some View {
         Group {
@@ -49,11 +60,15 @@ struct ReceiverView: View {
                 VStack(spacing: 0) {
                     // On, the set stays above the page while the reader browses; off, it is the
                     // top of the page and scrolls away with it.
-                    if model.tuner.source != nil {
+                    if docked {
                         device
                             .padding(.horizontal, KJLayout.inset)
                             .kjColumn(KJLayout.wideWidth)
                             .padding(.vertical, 8)
+                            // Its own height first: shared with the page, the 16:9 screen shrank
+                            // as the words under it grew with the text size, and a station's name
+                            // broke mid-word. The page scrolls in what is left.
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     page
                 }
@@ -96,7 +111,10 @@ struct ReceiverView: View {
                         Text(note).kjSmall(faint: true)
                             .accessibilityIdentifier("receiverSignInNote")
                     }
-                    if model.tuner.source == nil { device }
+                    // Off, or on in the page (accessibility sizes on a phone): one place, one set.
+                    if model.tuner.source == nil || (verticalClass != .compact && !docked) {
+                        device.id(Self.setAnchor)
+                    }
                     // A fixed mark above the section: an id on the section itself moved with the
                     // swap, and the scroll overshot the new section's first line.
                     Color.clear.frame(height: 0).id(Self.sectionAnchor)
@@ -145,7 +163,15 @@ struct ReceiverView: View {
             // up under the set. Off, the set's bar sits right above the section already.
             .onChange(of: part) {
                 guard model.tuner.source != nil else { return }
-                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.sectionAnchor, anchor: .top) }
+                // In the page, the set's own bar was tapped: keep the set in view, section under it.
+                let target = docked ? Self.sectionAnchor : Self.setAnchor
+                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(target, anchor: .top) }
+            }
+            // A channel tuned from the list far down the page: bring the set (screen, Pause,
+            // Power) into view, as the pinned set is at standard sizes.
+            .onChange(of: model.tuner.source == nil) { _, isOff in
+                guard !isOff, !docked, verticalClass != .compact else { return }
+                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.setAnchor, anchor: .top) }
             }
         }
     }
@@ -159,14 +185,18 @@ struct ReceiverView: View {
         func figure(_ i: Int) -> some View {
             Figure(label: items[i].0, value: items[i].1).accessibilityIdentifier("figure-\(items[i].0)")
         }
-        // One row while the four fit; two rows of two at large type.
+        // One row while the four fit; two rows of two at large type; one column when even two do
+        // not fit, so a label never breaks inside a word ("TELE- / VI- / SION").
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(0..<items.count, id: \.self) { figure($0).fixedSize() }
             }
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
-                GridRow { figure(0); figure(1) }
-                GridRow { figure(2); figure(3) }
+                GridRow { figure(0).fixedSize(); figure(1).fixedSize() }
+                GridRow { figure(2).fixedSize(); figure(3).fixedSize() }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(0..<items.count, id: \.self) { figure($0) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

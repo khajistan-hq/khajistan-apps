@@ -275,6 +275,9 @@ struct ReceiverDevice: View {
                     .lineLimit(3)
                     .minimumScaleFactor(0.6)
                     .padding(.horizontal, 20)
+                    // The screen is a fixed 16:9 box and a radio's name is written nowhere else; at
+                    // the accessibility sizes it shrank to "A…". It stops at the largest standard size.
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)

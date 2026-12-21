@@ -5304,6 +5304,50 @@ func readingFeedRowsDecodeLeniently() throws {
     try expect(RRAPI.titles(fromFeed: Data("{}".utf8)) == nil, "an object is not a feed")
 }
 
+func readingCanonicalIssues() throws {
+    func row(_ slug: String, _ id: String, pages: Int = 12, region: String = "indus") -> RRCollection {
+        RRCollection(slug: slug, title: slug, region: region, issues: [RRIssueRow(id: id, label: nil, pages: pages)])
+    }
+    let family = "bachon-ka-shakespeare", id = "antony-and-cleopatra"
+    let old = family + "-" + id
+    let parent = row(family, id), child = row(old, "seq0001")
+    for pair in [[parent, child], [child, parent]] {
+        let titles = RRCatalogue.titles(from: pair)
+        try expectEqual(titles.count, 1)
+        let canonical = try require(titles.first?.issues.first)
+        try expectEqual(canonical.slug, family)
+        try expectEqual(canonical.id, id)
+        try expectEqual(RRPath.endpoint(canonical, page: 3), family + "/" + old + "-p003")
+    }
+    var two = parent, twoChildren = child
+    two.issues = (parent.issues ?? []) + (parent.issues ?? [])
+    twoChildren.issues = (child.issues ?? []) + (child.issues ?? [])
+    for pair in [[two, child], [parent, twoChildren], [parent, row(old, "wrong")],
+                 [parent, row(old, "seq0001", pages: 11)], [parent, row(old, "seq0001", pages: 13)],
+                 [parent, row(old, "seq0001", region: "elsewhere")], [row(family, id, pages: 0), row(old, "seq0001", pages: 0)],
+                 [row(family, "other"), child], [parent, parent, child], [parent, child, child], [child]] {
+        try expect(RRCatalogue.titles(from: pair).contains { $0.memberSlugs.contains(old) }, "keep a questionable duplicate")
+    }
+    let june = RRCatalogue.titles(from: [row("naunehal", "2007"), row("hamdard-naunehal", "2007-06")])
+    try expectEqual(june.map(\.slug), ["hamdard-naunehal"])
+    try expectEqual(june.first?.issues.first?.id, "2007-06")
+    let actual = try require(RRCatalogue.titles(from: [row("dheink", "dheink")]).first?.issues.first)
+    try expectEqual(actual.id, "dheink")
+    try expectEqual(RRPath.endpoint(actual, page: 1), "dheink/dheink-dheink-p001")
+    for (slug, id, path) in [
+        ("oak-tiger", "part-01", "oak-tiger/oak-tiger-part-01"),
+        ("oak-roman", "1976-01", "oak-roman/oak-roman-1976-01"),
+        ("oak-roman", "oak-digestsX", "oak-roman/oak-roman-oak-digestsX"),
+        ("al-fukaha-hilal", "nawadir-hilal-01", "nawadir-hilal/nawadir-hilal-01"),
+        ("al-fukaha", "262", "al-fukaha/al-fukaha-262"),
+        ("molla-nasredin-tabriz", "molla-nasredin-1907", "molla-nasredin/molla-nasredin-1907")
+    ] {
+        let issue = RRIssue(slug: slug, id: id, label: "L", pages: 4, index: 0)
+        try expectEqual(RRPath.endpoint(issue, page: 1), path + "-p001")
+        try expectEqual(RRPath.issuePrefix(issue), path)
+    }
+}
+
 func readingPaths() throws {
     let plain = RRIssue(slug: "al-kawakib", id: "1960-01-26", label: "L", pages: 40, index: 0)
     try expectEqual(RRPath.endpoint(plain, page: 3), "al-kawakib/al-kawakib-1960-01-26-p003")
@@ -7445,6 +7489,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Reading Room: title splitting and keys", readingTitleSplitting),
     ("Reading Room: grouping, by hand", readingGroupingByHand),
     ("Reading Room: a bad feed row is dropped, not the feed", readingFeedRowsDecodeLeniently),
+    ("Reading Room: canonical aliases and mixed storage", readingCanonicalIssues),
     ("Reading Room: where a page lives", readingPaths),
     ("Reading Room: the page server's answers and the access line", readingPageAnswers),
     ("Reading Room: batch answers", readingBatchAnswers),

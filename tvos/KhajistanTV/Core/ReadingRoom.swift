@@ -248,18 +248,41 @@ enum RRCatalogue {
         var members: [Member]
     }
 
+    // RR_DUPLICATE_ISSUE_LINKS on the site. These aliases keep the canonical copy.
+    private static let aliases: [String: (legacy: String, parent: String, issue: String)] = [
+        "bachon-ka-shakespeare-adley-ka-badla-mar": ("seq0001", "bachon-ka-shakespeare", "adley-ka-badla-mar-1953"),
+        "bachon-ka-shakespeare-antony-and-cleopatra": ("seq0001", "bachon-ka-shakespeare", "antony-and-cleopatra"),
+        "bachon-ka-shakespeare-ba-esmat-biwi-mar": ("seq0001", "bachon-ka-shakespeare", "ba-esmat-biwi-mar-1953"),
+        "bachon-ka-shakespeare-dilchasp-khuwab-mar": ("seq0001", "bachon-ka-shakespeare", "dilchasp-khuwab-mar-1953"),
+        "bachon-ka-shakespeare-ghalat-fehmi-mar": ("seq0001", "bachon-ka-shakespeare", "ghalat-fehmi-mar-1953"),
+        "naunehal": ("2007", "hamdard-naunehal", "2007-06"),
+    ]
+
     /// The titles the shelf shows for a catalogue feed, in the order boot() builds them (:2017-2113).
     /// The seeds the site keeps for 24 titles (names and issue labels typed by hand) are not read.
     static func titles(from feed: [RRCollection]) -> [RRTitle] {
         var cols = feed
         var index: [String: Int] = [:]
-        for (i, c) in cols.enumerated() { index[c.collection_slug] = i }
+        var ambiguous = Set<String>()
+        for (i, c) in cols.enumerated() {
+            if index.updateValue(i, forKey: c.collection_slug) != nil { ambiguous.insert(c.collection_slug) }
+        }
 
         // A per-issue collection its own parent already carries is absorbed into that parent (:2022-2032).
         var absorbed: [(child: String, parent: Int, match: Int)] = []
         var absorbedSlugs = Set<String>()
         for c in cols {
             let s = c.collection_slug
+            if let alias = aliases[s] {
+                // A stale alias must never fall through to prefix matching or replace the parent's copy.
+                guard !ambiguous.contains(s), !ambiguous.contains(alias.parent),
+                      let parent = index[alias.parent], cols[parent].collection_region == c.collection_region,
+                      let legacy = c.issues, legacy.count == 1, legacy[0].id == alias.legacy, legacy[0].pages > 0,
+                      let matches = cols[parent].issues?.filter({ $0.id == alias.issue }),
+                      matches.count == 1, matches[0].pages == legacy[0].pages else { continue }
+                absorbedSlugs.insert(s)
+                continue
+            }
             var cut = s.firstIndex(of: "-")
             while let at = cut, at > s.startIndex {
                 if let parentIndex = index[String(s[..<at])] {
@@ -361,7 +384,7 @@ enum RRCatalogue {
                 }
                 issues.append(RRIssue(
                     slug: row.childSlug ?? c.collection_slug,
-                    id: row.childSlug != nil ? "" : (rawId == c.collection_slug ? "" : rawId),
+                    id: row.childSlug != nil ? "" : RRPath.issueID(rawId, slug: c.collection_slug),
                     label: label, pages: max(row.pages, 0), index: issues.count))
             }
         }
@@ -374,6 +397,11 @@ enum RRCatalogue {
 // MARK: - Where a page lives
 
 enum RRPath {
+    /// The DHEINK issue actually carries the same id as its collection (RR_SELF_ID_ISSUE).
+    static func issueID(_ id: String, slug: String) -> String {
+        id == slug && slug != "dheink" ? "" : id
+    }
+
     /// Four-digit page ids: the University of Pennsylvania consignment was ingested with `-p0001` (:335).
     static let pad4: Set<String> = [
         "naujawano-mein-jinsi-khauf-aur-iska-tadaruk-karwan-e-adab-pu",
@@ -390,6 +418,9 @@ enum RRPath {
         }
         map["shama-delhi"] = "shama-periodical"
         map["oak-shama-delhi"] = "oak-digests"
+        map["tehran-international-film-festival-1975"] = "cinema-star-4th-edition-tehran-international-film-festival-december-4-1975"
+        map["al-fukaha-hilal"] = "nawadir-hilal"
+        map["molla-nasredin-tabriz"] = "molla-nasredin"
         return map
     }()
 
@@ -417,9 +448,11 @@ enum RRPath {
     /// issueEp (:1095): `<folder>/<stem>-pNNN`. `extra` holds the slugs a four-digit retry has proved.
     static func endpoint(_ issue: RRIssue, page: Int, extra: Set<String> = []) -> String {
         let slug = issue.slug
-        var id = issue.id
-        if let folder = storageFolder[slug], !id.isEmpty { return "\(folder)/\(id)-p\(pad(slug, page, extra: extra))" }
-        if id == slug { id = "" }
+        // Later issues in a refiled collection may use their own folder.
+        if let folder = storageFolder[slug], issue.id == folder || issue.id.hasPrefix(folder + "-") {
+            return "\(folder)/\(issue.id)-p\(pad(slug, page, extra: extra))"
+        }
+        let id = issueID(issue.id, slug: slug)
         let stem = id.isEmpty ? "\(slug)-p\(pad(slug, page, extra: extra))" : "\(slug)-\(id)-p\(pad(slug, page, extra: extra))"
         return "\(slug)/\(stem)"
     }

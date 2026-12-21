@@ -212,6 +212,8 @@ private struct LiveSection: View {
     @Environment(\.palette) private var palette
     @AppStorage("kj.extendedAtlas") private var extended = false
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalClass
     @State private var composed: ComposedMap?
     @State private var mapError: String?
     @State private var selected = UserDefaults.standard.string(forKey: "kjregion") ?? "indus"
@@ -230,10 +232,17 @@ private struct LiveSection: View {
 
     private var index: ReceiverIndex? { model.receiver.index }
 
+    /// iPad: the map beside a 400 pt list. At accessibility text sizes that column breaks the
+    /// region's name mid-word, so the list goes under the map as on a phone. A large iPhone on
+    /// its side is regular width too, but its page shares the screen with the set.
+    private var sideBySide: Bool {
+        sizeClass == .regular && verticalClass != .compact && !typeSize.isAccessibilitySize
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             Group {
-                if sizeClass == .regular {
+                if sideBySide {
                     // iPad: the map beside the region's channels, so the list starts at the top of the
                     // page instead of under a full-width map (design review, 2026-10-07).
                     HStack(alignment: .top, spacing: 40) {
@@ -249,7 +258,7 @@ private struct LiveSection: View {
             }
             // A region tapped on a phone: its name and its channels come up whole under the set.
             .onChange(of: taps) {
-                guard sizeClass != .regular else { return }
+                guard !sideBySide else { return }
                 withAnimation(.kj) { proxy.scrollTo(Self.regionAnchor, anchor: .top) }
             }
         }
@@ -330,29 +339,34 @@ private struct LiveSection: View {
                     }
                 }
             }
-            .scrollClipDisabled()
+            // Unclipped, chips run to the screen's edge; beside the list they would run over it.
+            .scrollClipDisabled(!sideBySide)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Regions")
             .onChange(of: selected) { _, id in withAnimation(.kj) { reader.scrollTo(id, anchor: .center) } }
             .onChange(of: composed?.regions.count) { reader.scrollTo(selected, anchor: .center) }
         }
-        .frame(height: 44)
+        // At least 44, never exactly: chips grow with the text, and a fixed height with clipping
+        // off drew them over the region's list.
+        .frame(minHeight: 44)
     }
 
     /// Chooses a region and tunes it, from the map or the strip: the map is a dial (Radio Garden's
     /// lesson). The region on the set moves to its next channel; another region starts on one of
     /// its channels of the Surf medium, drawn at random as Surf draws.
     private func choose(_ id: String) {
-        taps += 1
-        tune(region: id)
-        guard id != selected else { return }
-        selected = id
-    }
-
-    private func tune(region id: String) {
+        // Off at accessibility sizes, a tap that turns the set on is followed by ReceiverView
+        // bringing the set into view; scrolling to the list first moved the page down and back
+        // up. The list scroll waits, and runs only if no channel came on (a region with cameras
+        // only, or a list that did not load).
+        let turningOn = model.tuner.source == nil && typeSize.isAccessibilitySize && verticalClass != .compact
+        if !turningOn { taps += 1 }
         Task {
             await model.tuner.selectRegion(id, allowSelection: { model.tab == .receiver })
+            if turningOn && model.tuner.source == nil { taps += 1 }
         }
+        guard id != selected else { return }
+        selected = id
     }
 
     // MARK: The region
@@ -383,7 +397,12 @@ private struct LiveSection: View {
         VStack(alignment: .leading, spacing: 12) {
             HouseRule()
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                // At accessibility sizes the native name takes its own line: beside it, the
+                // English name had half the width and broke mid-word ("JAZI- / RAT AL-").
+                let nameLayout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+                nameLayout {
                     Text(regionLabel).kjDisplay(KJType.headline, tracking: -0.04).lineLimit(2)
                         .accessibilityAddTraits(.isHeader)
                     // Native script is never letter-spaced: tracking breaks the joins.

@@ -35,11 +35,22 @@ function between(from, to) {
   return source.slice(a, b);
 }
 
+// Fetch the site’s issue ordering, lettering and cover rules along with its grouping pass.
+const labels = between('const MONTHS=[', 'const AL_KAWAKIB_IDS=');
+const dates = between('function rrJalaliToJDN(', 'function rrIssueNumbers(');
+const paths = between('const RR_STORAGE_FOLDER =', 'function issueEp(');
+const ordering = between('function rrKayhanBachehaIssue(i){', 'function applySeedIssueLabels(');
+const covers = between('const RR_COVER_PAGE = new Map([', 'const RR_ACCOUNT_OPEN =');
 const helpers = between('function rrSplitTitle(t){', '// Every collection_slug the DB feed accounted for');
 // The RR_EDITION_LANGUAGES set sits between rrTitleKey and rrIsEditionLanguage, inside the slice above.
 const grouping = between('const issuesOf = (c, labelOverride, labelKey) =>', '// A DB-BACKED sampler title absent from a SUCCESSFUL feed');
 
 const code = `
+${labels}
+${dates}
+${paths}
+${ordering}
+${covers}
 ${helpers}
 const samplerBySlug = new Map();
 const RR_FEED_OPEN = new Set();

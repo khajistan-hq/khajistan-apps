@@ -349,7 +349,7 @@ struct ReadingTitleScreen: View {
         VStack(alignment: .leading, spacing: 10) {
             ShelfHeader(title: "Issues", count: title.issues.count)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 16, alignment: .top)], alignment: .leading, spacing: 22) {
-                ForEach(title.issues) { issueCard(title, $0) }
+                ForEach(title.issues, id: \.key) { issueCard(title, $0) }
             }
         }
     }

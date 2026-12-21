@@ -2984,9 +2984,19 @@ func realShardsAndWithdrawalFeedsDecode() throws {
     try expect(expected > 0, "the current registry must count Indus channels")
     try expectEqual(indus.channels.count, expected, "Indus shard matches the current registry after withdrawals")
     try expect(indus.channels.allSatisfy { $0.mediaType == "tv" || $0.mediaType == "radio" })
-    let cameras = try JSONDecoder().decode(RegionShard.self, from: try realFile("data/open-frequencies/regions/anatolia-camera.json"))
-    try expectEqual(cameras.region, "anatolia")
-    try expect(!cameras.channels.isEmpty && cameras.channels.allSatisfy { $0.mediaType == "camera" })
+    // Camera availability moves with the registry. Check every advertised region and its count.
+    let cameraRegions = (index.cameraFiles ?? [:]).keys.sorted()
+    try expect(!cameraRegions.isEmpty, "the registry must advertise a camera shard")
+    let cameras = try cameraRegions.map { region -> RegionShard in
+        let path = "data/open-frequencies/regions/\(region)-camera.json"
+        try expectEqual(index.cameraFiles?[region], "/" + path, "declared camera path for \(region)")
+        let shard = try JSONDecoder().decode(RegionShard.self, from: try realFile(path))
+        try expectEqual(shard.region, region)
+        try expectEqual(shard.channels.count, index.regionCounts[region]?.byMedium["camera"] ?? 0)
+        try expect(!shard.channels.isEmpty && shard.channels.allSatisfy { $0.mediaType == "camera" })
+        return shard
+    }
+    print("      \(cameras.count) camera shards, \(cameras.reduce(0) { $0 + $1.channels.count }) camera channels")
 
     let denylist = try JSONDecoder().decode(Denylist.self, from: try realFile("data/open-frequencies/denylist.json"))
     let offAir = try JSONDecoder().decode(OffAir.self, from: try realFile("data/open-frequencies/off-air-suspects.json"))
@@ -2995,7 +3005,7 @@ func realShardsAndWithdrawalFeedsDecode() throws {
     try expectEqual(controls.denied, Set(denylist.disabledChannelIds).union(offAir.offAirChannelIds))
     try expect(controls.health.count > 1000, "only \(controls.health.count) health results")
 
-    for shard in [indus, cameras] {
+    for shard in [indus] + cameras {
         let eligible = ReceiverRules.eligible(shard.channels, controls: controls)
         try expect(!eligible.isEmpty, "\(shard.region): nothing eligible")
         try expect(eligible.count <= shard.channels.count)

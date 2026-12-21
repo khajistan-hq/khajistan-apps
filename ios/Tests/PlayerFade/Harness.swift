@@ -140,6 +140,17 @@ struct FadeHarness {
         report(strip.player.volume > 0.99, "and the next programme on that player comes up (volume \(strip.player.volume) at 2 s)")
         strip.stop()
 
+        // A strip's end inside the file's own fade-out: that fade carries on and still reaches
+        // silence when the music ends, not a fresh 3 s ramp that leaves it at a quarter volume.
+        let inside = PlayerController()
+        inside.attach(url: tone, seekTo: 168, title: "inside", subtitle: nil, isLive: false, fadeTail: 5)
+        await started(inside, "strip end inside the fade")
+        _ = await volume(inside, at: 173.3)
+        inside.fadeToHandover(over: 3)
+        let insideEnd = await volume(inside, at: 175.4)
+        report(insideEnd < 0.01, "a strip's end inside a file's own fade keeps it (volume \(insideEnd) at 175.4 s)")
+        inside.stop()
+
         // The handover lands before the strip fade's ramp has started: the next programme must
         // still come up, not be faded out by a ramp meant for the file before it.
         let quick = PlayerController()

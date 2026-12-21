@@ -225,7 +225,8 @@ final class PlayerController {
     /// The fade-out for a handover the file's own end does not make (the strip's end, on the
     /// Apple TV's slot watch): down to nothing over `seconds`, and no fade-in lifts it after.
     /// The flags are set now; the ramp is dropped if a new signal is attached before it starts.
-    /// A file already in its own fade-out keeps that one: it began earlier, so it ends earlier.
+    /// A file already in its own fade-out keeps that one: it began earlier, so it ends earlier
+    /// (and one a Pause cut short is carried on by `watchTail`, which this relies on).
     func fadeToHandover(over seconds: Double) {
         guard !fadingOut else { return }
         fadingOut = true

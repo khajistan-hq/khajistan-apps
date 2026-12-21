@@ -5258,10 +5258,10 @@ func readingGroupingByHand() throws {
     let single = RRCatalogue.titles(from: [col("asrar", "Asrar-i Qasimi (\u{0627}\u{0633}\u{0631}\u{0627}\u{0631} \u{0642}\u{0627}\u{0633}\u{0645}\u{06CC})")])
     try expectEqual(single[0].name, "Asrar-i Qasimi")
     try expectEqual(single[0].native, "\u{0627}\u{0633}\u{0631}\u{0627}\u{0631} \u{0642}\u{0627}\u{0633}\u{0645}\u{06CC}")
-    // An empty title is keyed by its slug and named by it.
+    // An empty title is keyed by its slug and named by it, as words (rrPrettyName).
     let blank = RRCatalogue.titles(from: [col("x-1", ""), col("x-2", "")])
     try expectEqual(blank.count, 2)
-    try expectEqual(blank.map(\.name), ["x-1", "x-2"])
+    try expectEqual(blank.map(\.name), ["x 1", "x 2"])
     // A family is declared by slug, so the title is the publication, never the issue.
     let family = RRCatalogue.titles(from: [
         col("gol-agha-y1-n2", "Gol Agha Weekly Year.1 No.2"), col("gol-agha-y1-n9", "Gol Agha Weekly Year.1 No.9"),
@@ -5374,9 +5374,9 @@ func readingIssueOrder() throws {
     try expectEqual(run(["10", "9", "2"], ids: ["10", "9", "2"]), ["2", "9", "10"])
     // A bare four-digit id is neither a number (it could be a year) nor a date (it could be a number): it stays put.
     try expectEqual(run(["1977", "1975", "1976"], ids: ["1977", "1975", "1976"]), ["1977", "1975", "1976"])
-    // Solar Hijri dates: Esfand 1349 comes before Farvardin 1350.
+    // Solar Hijri dates: Esfand 1349 comes before Farvardin 1350, and each takes the site's label.
     try expectEqual(run(["1350-01-05", "1349-12-20", "1350-02-01"], ids: ["1350-01-05", "1349-12-20", "1350-02-01"]),
-                    ["1349-12-20", "1350-01-05", "1350-02-01"])
+                    ["20 Esfand 1349", "5 Farvardin 1350", "1 Ordibehesht 1350"])
     // Left alone: two issues, and labels with no order in them.
     try expectEqual(run(["1976", "1973"]), ["1976", "1973"])
     try expectEqual(run(["Red", "Blue", "Green"]), ["Red", "Blue", "Green"])
@@ -5409,6 +5409,38 @@ func readingIssueOrder() throws {
     try expectEqual(table("ankabut", ["44", "u442603-ud17ae3-3", "3", "zz"]), ["3", "u442603-ud17ae3-3", "44", "zz"])
     // The same ids on a title with no table are left alone.
     try expectEqual(table("t", ["5-abcdef-229", "1-abcdef-3", "x", "3-abcdef-120"]), ["5-abcdef-229", "1-abcdef-3", "x", "3-abcdef-120"])
+}
+
+// Each expectation is the site's own function (rrOrderIssues, rrPrettyName, zhvLabel) run on the same input.
+func readingLabels() throws {
+    func labels(_ slug: String, _ ids: [String]) -> [String] {
+        let issues = ids.enumerated().map { RRIssue(slug: slug, id: $1, label: $1, pages: 4, index: $0) }
+        return RRIssueOrder.ordered(issues, memberSlugs: [slug]).map(\.label)
+    }
+    // An id-shaped issue is renamed even on a title too small to sort.
+    try expectEqual(labels("t", ["t1320sh-00002", "t1320sh-00001"]), ["1320 · No. 2", "1320 · No. 1"])
+    // Table titles take the table's label; an id the table does not read keeps its own.
+    try expectEqual(labels("tamasha", ["5-abcdef-229", "1-abcdef-3", "x"]), ["Year 1 · No. 3", "Year 5 · No. 229", "x"])
+    try expectEqual(labels("khandaniha", ["u828fa0", "11-abcdef-1", "1-abcdef-8", "3-abcdef-52-53"]),
+                    ["Year 1 · Supplement", "Year 3 · Nos. 52–53", "Year 12 · No. 1", "Essay on the magazine, by Farid Qasemi"])
+    try expectEqual(labels("devta", ["oak-digests-oak-dg-0023", "part-04"]), ["Part 2", "Part 4"])
+    try expectEqual(labels("tintin-arabic", ["no0001__2", "2008-10-11"]), ["Year 5 · No. 1", "2008-10-11"])
+    try expectEqual(labels("keyhan-bacheha", ["kb-1358-01-01-n500", "baad-az-enqelab-102", "baad-az-enqelab-103-x-01021358-y"]),
+                    ["No. 102 (new series)", "No. 103 · 1358-02-01", "No. 500 · 1358-01-01"])
+    try expectEqual(labels("kayhan-salnameh", ["1354-1355", "1341"]), ["1341 (1962–63)", "1354–1355 (1975–77)"])
+    try expectEqual(labels("oak-roman", ["oak-dg-0001", "1968-12"]), ["1968-12", "Aar Paar, song booklet"])
+    try expectEqual(labels("ankabut", ["u442603-ud17ae3-3", "007"]), ["No. 3 (one loose page)", "No. 7"])
+
+    // Names stored like file names read as words; the izafe, the article and -nama keep their hyphen.
+    for (stored, shown) in [("Bachon-Ka-Digest", "Bachon Ka Digest"), ("Rose_al-Youssef", "Rose al-Youssef"),
+                            ("Akhbar-e-Watan", "Akhbar-e-Watan"), ("Spider-Man-Comics-vol2", "Spider-Man Comics Vol. 2"),
+                            ("Already Spaced-Title", "Already Spaced-Title"), ("Tv-Times (\u{0679}\u{06CC} \u{0648}\u{06CC})", "TV Times (\u{0679}\u{06CC} \u{0648}\u{06CC})"),
+                            ("Safar-Nama-E-Iran", "Safar-Nama-e-Iran"), ("Plain", "Plain")] {
+        try expectEqual(RRCatalogue.prettyName(stored), shown, stored)
+    }
+    try expectEqual(RRCatalogue.zhvandunLabel("1353-01-17"), "17 Hamal 1353 · 6 Apr 1974")
+    try expectEqual(RRCatalogue.zhvandunLabel("1353-04-01"), "1 Saratan 1353 · 22 Jun 1974")
+    try expectEqual(RRCatalogue.zhvandunLabel("bad"), "bad")
 }
 
 func readingPaths() throws {
@@ -7554,6 +7586,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Reading Room: a bad feed row is dropped, not the feed", readingFeedRowsDecodeLeniently),
     ("Reading Room: canonical aliases and mixed storage", readingCanonicalIssues),
     ("Reading Room: issue order follows the site", readingIssueOrder),
+    ("Reading Room: names and issue labels follow the site", readingLabels),
     ("Reading Room: where a page lives", readingPaths),
     ("Reading Room: the page server's answers and the access line", readingPageAnswers),
     ("Reading Room: batch answers", readingBatchAnswers),

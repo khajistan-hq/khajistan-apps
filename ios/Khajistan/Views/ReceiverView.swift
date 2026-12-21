@@ -32,15 +32,14 @@ struct ReceiverView: View {
     private static let sideSetWidth: CGFloat = 320
     @Environment(\.verticalSizeClass) private var verticalClass
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.horizontalSizeClass) private var widthClass
     private static let setAnchor = "receiverSet"
 
-    /// On, upright, at a standard text size or on an iPad: the set stays above the page. At the
-    /// accessibility sizes on a phone the set alone is taller than half an iPhone SE, so pinned it
-    /// left the page a 110 pt window; there it stays in the page, where it sits when off.
+    /// On, upright, at a standard text size: the set stays above the page. At the accessibility
+    /// sizes the set and its words left the page a 110 pt window on an iPhone SE, and none on an
+    /// iPad on its side (both share one size class, so iPad portrait cannot be told apart); there
+    /// it stays in the page, where it sits when off, and comes into view when tuned.
     private var docked: Bool {
-        model.tuner.source != nil && verticalClass != .compact
-            && (!typeSize.isAccessibilitySize || widthClass == .regular)
+        model.tuner.source != nil && verticalClass != .compact && !typeSize.isAccessibilitySize
     }
 
     var body: some View {

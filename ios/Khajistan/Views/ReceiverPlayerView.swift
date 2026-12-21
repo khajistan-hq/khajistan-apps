@@ -186,7 +186,9 @@ struct ReceiverDevice: View {
                 // A phone, upright or on its side (where ReceiverView stands the set beside the
                 // page): the words under the set.
                 VStack(alignment: .leading, spacing: 10) {
-                    set
+                    // An iPad here keeps the 560 pt set: full width, its 16:9 screen alone filled
+                    // the height of an iPad on its side.
+                    set.frame(maxWidth: sizeClass == .regular ? 560 : .infinity)
                     if !fullScreen { copy }
                 }
             }

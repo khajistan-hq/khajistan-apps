@@ -122,7 +122,8 @@ struct FadeHarness {
         let strip = PlayerController()
         strip.attach(url: tone, seekTo: 168, title: "strip", subtitle: nil, isLive: false, fadeTail: 5)
         await started(strip, "strip end")
-        _ = await volume(strip, at: 169.5)
+        let full = await volume(strip, at: 169.5)
+        report(full > 0.95, "full before a strip's end (volume \(full) at 169.5 s)")
         strip.fadeToHandover(over: 3)
         var rose = false, last = strip.player.volume
         _ = await wait(3.2, {
@@ -138,6 +139,18 @@ struct FadeHarness {
         try? await Task.sleep(for: .milliseconds(2000))
         report(strip.player.volume > 0.99, "and the next programme on that player comes up (volume \(strip.player.volume) at 2 s)")
         strip.stop()
+
+        // The handover lands before the strip fade's ramp has started: the next programme must
+        // still come up, not be faded out by a ramp meant for the file before it.
+        let quick = PlayerController()
+        quick.attach(url: tone, seekTo: 168, title: "quick", subtitle: nil, isLive: false, fadeTail: 5)
+        await started(quick, "quick handover")
+        quick.fadeToHandover(over: 3)
+        quick.attach(url: tone, seekTo: 30, title: "after quick", subtitle: nil, isLive: false, fadeTail: 0, fadeInOver: 1.5)
+        await started(quick, "after quick")
+        try? await Task.sleep(for: .milliseconds(2000))
+        report(quick.player.volume > 0.99, "a handover right after a strip fade is asked for still comes up (volume \(quick.player.volume) at 2 s)")
+        quick.stop()
         #endif
 
         let tuned = PlayerController()

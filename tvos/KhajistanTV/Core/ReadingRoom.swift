@@ -427,7 +427,7 @@ enum RRCatalogue {
         let has = { (r: NSRegularExpression, s: String) in r.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) != nil }
         if latin.isEmpty || (has(prettySpace, latin) && !latin.contains("_")) || !has(prettyJoin, latin) { return name }
         let parts = latin.split(whereSeparator: { $0 == "-" || $0 == "_" }).map(String.init)
-        guard var out = parts.first else { return name }  // only "-" and "_": the site would print "undefined"
+        guard var out = parts.first else { return name }  // only "-" and "_": the site throws a TypeError here
         for k in 1..<parts.count {
             let prev = parts[k - 1], cur = parts[k]
             let join = has(izafe, cur) || has(izafe, prev) || has(article, prev) || has(nama, cur)

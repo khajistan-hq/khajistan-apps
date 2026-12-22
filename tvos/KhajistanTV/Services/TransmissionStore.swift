@@ -811,6 +811,14 @@ final class TransmissionStore {
                                           tail: ProgrammeEnd.tail(air) ?? 0, cross: cross, within: seconds)
     }
 
+    /// Whether the file on screen's crossing will be taken, asked of the clock at the moment the
+    /// player will reach it: a strip's last programme is still on the clock seconds before.
+    private func crossingWillBeTaken(_ air: OnAir) -> Bool {
+        guard let p = programming, let cross = HandoverFade.crossfade(air), let item = player.player.currentItem else { return false }
+        let left = item.duration.seconds - (ProgrammeEnd.tail(air) ?? 0) - cross - item.currentTime().seconds
+        return StationClock.crossingTaken(p, from: air, at: Self.now().addingTimeInterval(left.isFinite ? max(0, left) : 0))
+    }
+
     /// A channel change ends a file still playing out its crossfade at once, before the fade-out
     /// of the programme in front.
     func stopOutgoing() {
@@ -838,7 +846,7 @@ final class TransmissionStore {
             // fades it. One the roster end will refuse (crossesNow) fades here like any other.
             let remaining = (handoverAt - ContinuousClock.now) / .seconds(1)
             if HandoverFade.fades(fading), self.player.state == .playing,
-               !(self.crossesBefore(fading, within: remaining) && self.crossesNow()) {
+               !(self.crossesBefore(fading, within: remaining) && self.crossingWillBeTaken(fading)) {
                 // A watch that woke late fades over what is left, not the whole lead.
                 self.player.fadeToHandover(over: max(0.05, min(lead, remaining)))
             }
@@ -857,9 +865,7 @@ final class TransmissionStore {
     /// and hands over at its end, as the site's crossfadeHandover does.
     private func crossesNow() -> Bool {
         guard case .onAir(let air) = phase, let p = programming else { return false }
-        if air.rosterIndex < air.slot.programmes.count - 1 { return true }
-        guard let on = StationClock.onAir(p, channelId: air.channelId, at: Self.now()) else { return false }
-        return on.programmeId != air.programmeId
+        return StationClock.crossingTaken(p, from: air, at: Self.now())
     }
 
     // MARK: - Off air

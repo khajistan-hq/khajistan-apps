@@ -7329,7 +7329,31 @@ func stripWatchLeavesOnlyACrossingThatWillHappen() throws {
     try expect(!HandoverFade.crossesBefore(at: 100, duration: .nan, tail: 20, cross: 4, within: 4))
 }
 
+/// Whether a crossing will be taken is read off the clock at the crossing, not when it is asked:
+/// the strip's-end watch asks about 4 s ahead, when a strip's last programme is still on the
+/// clock, and the crossing at the strip's end is then taken (the site's crossfadeHandover).
+func crossingIsTakenWhereTheClockHasMovedOn() throws {
+    let p = try syntheticSchedule()
+    // 06:00 strip, roster 600 + 270 + 300 s: its last entry runs 870 to 1170 s in.
+    let last = try require(StationClock.onAir(p, channel: 1, at: pkt(2026, 10, 10, 6, 14, 40)))
+    try expectEqual(last.rosterIndex, 2)
+    // While the clock still has it, no: handing over would start the strip again.
+    try expect(!StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 6, 19, 0)))
+    // Asked at the same moment about a crossing 40 s later, when the clock is on the next
+    // programme: yes. Asking "now" instead says no and fades a crossing that will happen.
+    try expect(StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 6, 19, 40)))
+    // At the next strip: yes.
+    try expect(StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 7, 0, 5)))
+    // Off air after it: no.
+    try expect(!StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 8, 0, 5)))
+    // Mid-roster: always.
+    let first = try require(StationClock.onAir(p, channel: 1, at: pkt(2026, 10, 10, 6, 5, 0)))
+    try expectEqual(first.rosterIndex, 0)
+    try expect(StationClock.crossingTaken(p, from: first, at: pkt(2026, 10, 10, 6, 5, 0)))
+}
+
 let tests: [(String, () throws -> Void)] = [
+    ("A crossing is taken where the clock has moved on", crossingIsTakenWhereTheClockHasMovedOn),
     ("The strip watch leaves only a crossing that will happen", stripWatchLeavesOnlyACrossingThatWillHappen),
     ("A programme hands over at its clean_end", programmeHandsOverAtItsCleanEnd),
     ("Handover fade: only the soundtracks, keyed on the handover", handoverFadeOnlyOnTheSoundtracks),

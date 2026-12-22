@@ -305,6 +305,12 @@ final class TransmissionStore {
         player.pause()
     }
 
+    /// A channel change ends a file still playing out its crossfade at once, before the fade-out
+    /// of the programme in front.
+    func stopOutgoing() {
+        if behind.releasing { behind.stop() }
+    }
+
     func stop() {
         _ = beginTune()
         player.stop()

@@ -227,7 +227,7 @@ final class PlayerController {
                 let music = duration - (end ?? 0)
                 // Latched only once someone is told: a player tuned behind, with no `onEnded`
                 // yet, hands over on the first tick after it has one.
-                if let cross, !self.crossDecided, !self.endedEarly, self.onEnded != nil, self.state == .playing,
+                if let cross, music > cross, !self.crossDecided, !self.endedEarly, self.onEnded != nil, self.state == .playing,
                    ProgrammeEnd.reached(at: time.seconds, duration: duration, tail: (end ?? 0) + cross) {
                     self.crossDecided = true
                     // Down to nothing where the music ends.
@@ -439,6 +439,8 @@ final class PlayerController {
     /// is retuned once with a fresh item, at the same live position; a refusal, or a second
     /// failure within a minute of the retune, is shown.
     private func fail(_ message: String, error: Error?, stalled: Bool = false) {
+        // A file playing out a crossfade has handed over: it is not retuned, it just ends.
+        if releasing { stop(); return }
         // A late error from the item a retune is about to replace must not call the retune off.
         guard !retunePending else { return }
         // A signal already failed (the 30 s start-up timeout) is finished: a late error from its

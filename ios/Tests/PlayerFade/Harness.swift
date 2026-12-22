@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 
 // Drives the app's own PlayerController through the Lost Lollywood Soundtracks fade
 // (HandoverFade) on the 180 s tone that ../PlayerStall serves. One PASS or FAIL line per case,
@@ -232,6 +233,40 @@ struct FadeHarness {
                "a crossing the store refuses fades out alone (volume \(aloneHalf) at 173 s, no handover yet)")
         report(aloneAt >= 174.9 && aloneAt < 175.6 && aloneEnds.count == 1, "and hands over at its clean_end (at \(aloneAt) s, \(aloneEnds.count) handovers)")
         alone.stop()
+
+        // After a crossing, the outgoing file stopping leaves the Now Playing card to the programme
+        // that started under it.
+        let outgoing = PlayerController()
+        let incoming = PlayerController()
+        var crossedOver = false
+        outgoing.onEnded = {
+            crossedOver = true
+            outgoing.playsOutWhile = { true }
+            incoming.attach(url: tone, seekTo: 30, title: "the next one", subtitle: nil, isLive: false, fadeInOver: 4)
+        }
+        outgoing.attach(url: tone, seekTo: 166, title: "the old one", subtitle: nil, isLive: false, endTail: 5, cross: 4)
+        await started(outgoing, "now playing crossing")
+        _ = await wait(10, { crossedOver })
+        _ = await wait(6, { outgoing.state == .idle })
+        try? await Task.sleep(for: .milliseconds(300))
+        let card = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String
+        report(outgoing.state == .idle && card == "the next one", "the outgoing file's stop leaves the next one's Now Playing card (card: \(card ?? "none"))")
+        incoming.stop()
+
+        #if os(tvOS)
+        // A player that held its sound for a cue and was stopped is heard on its next signal (the
+        // crossing's fall-back attaches the next programme on the player behind).
+        let heldCue = PlayerController()
+        heldCue.holdsSound = true
+        heldCue.attach(url: tone, seekTo: 30, title: "cue", subtitle: nil, isLive: false, cue: true)
+        _ = await wait(20, { heldCue.cueReady })
+        heldCue.stop()
+        heldCue.attach(url: tone, seekTo: 30, title: "after the cue", subtitle: nil, isLive: false, fadeInOver: 4)
+        await started(heldCue, "after the cue")
+        try? await Task.sleep(for: .milliseconds(4400))
+        report(heldCue.player.volume > 0.99, "a player stopped while holding its sound is heard on its next signal (volume \(heldCue.player.volume))")
+        heldCue.stop()
+        #endif
 
         // A file that reaches its handover with nobody listening yet (tuned behind, before the
         // cut gives it onEnded) hands over as soon as someone is.

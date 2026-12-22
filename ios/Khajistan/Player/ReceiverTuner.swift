@@ -524,6 +524,7 @@ final class ReceiverTuner {
         let next = transmission.channel(from: from, step: step)
         source = .transmission(next)
         watchHouseSong()
+        transmission.stopOutgoing()
         async let quiet: Void = transmission.player.fadeOut()
         clips.cover(caption: transmission.channelName(next), animated: false)
         await quiet

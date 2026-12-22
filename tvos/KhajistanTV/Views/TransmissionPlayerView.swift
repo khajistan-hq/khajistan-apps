@@ -1257,6 +1257,7 @@ struct TransmissionPlayerView: View {
             guard !left else { return }
             pigeon.start()
         }
+        store.stopOutgoing()
         async let quiet: Void = store.player.fadeOut()
         let started = ContinuousClock.now
         if let pending = await store.switchBehind(to: target), !left {

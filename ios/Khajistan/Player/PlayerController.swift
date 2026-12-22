@@ -34,6 +34,30 @@ final class PlayerController {
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
     /// A new signal starts silent and its sound comes up once it is actually playing.
     @ObservationIgnored private var fadeInPending = false
+    /// How long that fade-in takes: 0.9 s, or HandoverFade's at a handover onto a show that fades.
+    @ObservationIgnored private var fadeInSeconds = PlayerController.rampIn
+    private static let rampIn = 0.9
+    /// Set once that fade-out has begun: no fade-in brings the sound back up after it.
+    @ObservationIgnored private var fadingOut = false
+    /// Set once the file reached its handover before its end (ProgrammeEnd): its own end, still
+    /// to come, is not a second handover.
+    @ObservationIgnored private var endedEarly = false
+    /// Set while this player plays out a crossfade (HandoverFade): the next programme has started
+    /// on the other player, and this one falls to silence under it, then stops itself.
+    @ObservationIgnored private(set) var releasing = false
+    /// While releasing, whether the programme in front is still heard: a Pause there stops this
+    /// one too, as the site's orphan follows the station's Pause. Set by the store at the swap.
+    @ObservationIgnored var playsOutWhile: (() -> Bool)?
+    /// Asked at the crossing point: whether the next programme may start under this one. The
+    /// store says no where the roster is spent and the clock still has this programme on air,
+    /// as the site's crossfadeHandover does; the file then fades out alone and hands over at its
+    /// end. Nil crosses.
+    @ObservationIgnored var mayCross: (() -> Bool)?
+    /// Set once the crossing point has been decided, either way.
+    @ObservationIgnored private var crossDecided = false
+    /// Whether the fade-in is a straight line (a handover's, as the site's), not the eased ramp.
+    @ObservationIgnored private var fadeInLinear = false
+    @ObservationIgnored private var tailObserver: Any?
     /// What `attach` was last asked to play, and when: a network failure retunes it once.
     @ObservationIgnored private var tuned: Tuned?
     /// When the last retune was: a failure within `retuneSpacing` of it is shown, not retuned.
@@ -46,7 +70,7 @@ final class PlayerController {
     private static let retuneSpacing: Duration = .seconds(60)
 
     private struct Tuned {
-        let url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool, fadeIn: Bool
+        let url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool, fadeIn: Bool, fadeOut: FadeOut?, endTail: Double?, cross: Double?
         let at = ContinuousClock.now
     }
 
@@ -88,9 +112,21 @@ final class PlayerController {
     /// card says; a recording (a mix, a clip) passes false.
     /// `fadeIn` false starts at full volume: the 0.9 s ramp is the Receiver's channel change, and
     /// on a six-second reel it is a third of the clip spoken too quietly.
-    func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool = true, fadeIn: Bool = true) {
+    /// `fadeOut` fades the sound out over `seconds` before the file's last `tail` seconds, and
+    /// `fadeInOver` brings it up in a straight line over that long (HandoverFade); nil is 0.9 s.
+    /// `endTail` ends the file that many seconds before its end (ProgrammeEnd): `onEnded` then.
+    /// `cross` lets the file play on there, falling to silence over that many seconds (`letGo`).
+    func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool = true, fadeIn: Bool = true,
+                fadeOut: FadeOut? = nil, fadeInOver: Double? = nil, endTail: Double? = nil, cross: Double? = nil) {
         nowPlayingSubtitle = subtitle
-        tuned = Tuned(url: url, seekTo: seekTo, title: title, subtitle: subtitle, isLive: isLive, fadeIn: fadeIn)
+        tuned = Tuned(url: url, seekTo: seekTo, title: title, subtitle: subtitle, isLive: isLive, fadeIn: fadeIn, fadeOut: fadeOut, endTail: endTail, cross: cross)
+        fadeInSeconds = fadeInOver ?? Self.rampIn
+        fadingOut = false
+        endedEarly = false
+        releasing = false
+        crossDecided = false
+        playsOutWhile = nil
+        fadeInLinear = fadeInOver != nil
         retunedAt = nil
         retunePending = false
         // A stored programme or clip on the database's storage plays by the route that answers.
@@ -125,7 +161,8 @@ final class PlayerController {
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, gen == self.generation else { return }
+                guard let self, gen == self.generation, !self.endedEarly else { return }
+                self.endedEarly = true
                 self.onEnded?()
             }
         }
@@ -149,7 +186,7 @@ final class PlayerController {
         }
         // One signal at a time: the Receiver, still docked on its tab, pauses when a Pics/Vids
         // video starts, rather than both sounding at once.
-        if let previous = Self.active, previous !== self, previous.state == .playing || previous.state == .tuning {
+        if let previous = Self.active, previous !== self, !previous.releasing, previous.state == .playing || previous.state == .tuning {
             previous.pause()
         }
         Self.active = self
@@ -158,6 +195,7 @@ final class PlayerController {
         player.volume = fadeIn ? 0 : 1
         fadeInPending = fadeIn
         player.replaceCurrentItem(with: item)
+        if fadeOut != nil || endTail != nil || cross != nil { watchTail(fade: fadeOut, end: endTail, cross: cross, generation: gen) }
         if start == nil { player.play() }
 
         timeoutTask = Task { [weak self] in
@@ -171,6 +209,79 @@ final class PlayerController {
             MPMediaItemPropertyArtist: subtitle ?? "Khajistan",
             MPNowPlayingInfoPropertyIsLiveStream: isLive
         ]
+    }
+
+    /// What fades out before a handover: over `seconds`, up to `tail` seconds before the file's end.
+    typealias FadeOut = (tail: Double, seconds: Double)
+
+    /// Four times a second, from the item's own clock. `cross` seconds before the end of the music
+    /// (`end` seconds before the file's end), the crossing point: `onEnded`, and the file plays on
+    /// under the next programme (`letGo`), or fades out alone where `mayCross` says no. At `end`,
+    /// `onEnded` (ProgrammeEnd), and the tail is silenced. Before it, a `fade` takes the sound
+    /// down in a straight line by the end of the music. Ramped, so the tick is not heard as steps.
+    private func watchTail(fade: FadeOut?, end: Double?, cross: Double?, generation gen: Int) {
+        tailObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
+            Task { @MainActor in
+                guard let self, gen == self.generation, let item = self.player.currentItem else { return }
+                let duration = item.duration.seconds
+                let music = duration - (end ?? 0)
+                // Latched only once someone is told: a player tuned behind, with no `onEnded`
+                // yet, hands over on the first tick after it has one.
+                if let cross, music > cross, !self.crossDecided, !self.endedEarly, self.onEnded != nil, self.state == .playing,
+                   ProgrammeEnd.reached(at: time.seconds, duration: duration, tail: (end ?? 0) + cross) {
+                    self.crossDecided = true
+                    // Down to nothing where the music ends.
+                    let left = max(0.05, music - time.seconds)
+                    if self.mayCross?() ?? true {
+                        self.endedEarly = true
+                        self.letGo(over: left)
+                        self.onEnded?()
+                    } else {
+                        self.fadingOut = true
+                        self.fadeInPending = false
+                        await self.ramp(to: 0, over: left, linear: true)
+                    }
+                    return
+                }
+                if let end, !self.endedEarly, self.onEnded != nil, ProgrammeEnd.reached(at: time.seconds, duration: duration, tail: end) {
+                    self.endedEarly = true
+                    // The tail is not played: an uploader's closing slide is not heard while the
+                    // next programme loads.
+                    self.fadeTask?.cancel()
+                    self.player.volume = 0
+                    self.onEnded?()
+                    return
+                }
+                guard let fade, let left = HandoverFade.outRamp(at: time.seconds, duration: duration, tail: fade.tail, seconds: fade.seconds) else { return }
+                // Once begun, it is started again only if a Pause cut it short (the PiP window's
+                // own Pause cancels the ramp and its Play cannot lift the sound): the rest of the
+                // way down from where it stopped.
+                if self.fadingOut, self.state != .playing || self.player.volume == 0 || self.fadeTask?.isCancelled == false { return }
+                self.fadingOut = true
+                self.fadeInPending = false
+                await self.ramp(to: 0, over: left, linear: true)
+            }
+        }
+    }
+
+    /// The crossfade's outgoing half: this player has handed over, and plays on, falling in a
+    /// straight line to silence over `seconds`, then stops. Nothing brings its sound back up. A
+    /// Pause, a stop or a new signal on this player ends it at once.
+    private func letGo(over seconds: Double) {
+        releasing = true
+        fadingOut = true
+        fadeInPending = false
+        let gen = generation
+        let done = ContinuousClock.now + .seconds(seconds) + .milliseconds(100)
+        Task { await ramp(to: 0, over: seconds, linear: true) }
+        Task {
+            while gen == generation, releasing, ContinuousClock.now < done {
+                if let heard = playsOutWhile, !heard() { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard gen == generation, releasing else { return }
+            stop()
+        }
     }
 
     func pause() {
@@ -215,7 +326,7 @@ final class PlayerController {
 
     /// Moves the volume to `target` in steps of a sixtieth of a second. A newer ramp, or a new
     /// signal, cancels this one where it stands.
-    private func ramp(to target: Float, over seconds: Double) async {
+    private func ramp(to target: Float, over seconds: Double, linear: Bool = false) async {
         fadeTask?.cancel()
         let from = player.volume
         let steps = max(1, Int(seconds * 60))
@@ -224,8 +335,9 @@ final class PlayerController {
                 try? await Task.sleep(for: .seconds(seconds / Double(steps)))
                 guard let self, !Task.isCancelled else { return }
                 let t = Float(step) / Float(steps)
-                // Ease in-out, so neither end of the fade clicks.
-                let eased = t * t * (3 - 2 * t)
+                // Ease in-out, so neither end of the fade clicks; a handover's fade is a straight
+                // line, as the site's, so the two halves of a crossfade sum to one.
+                let eased = linear ? t : t * t * (3 - 2 * t)
                 self.player.volume = from + (target - from) * eased
             }
         }
@@ -238,6 +350,7 @@ final class PlayerController {
     }
 
     func stop() {
+        releasing = false
         wantsPlayback = false
         fadeTask?.cancel()
         fadeInPending = false
@@ -274,9 +387,14 @@ final class PlayerController {
             retunePending = false
             state = .playing
             updateNowPlayingRate(1)
+            // Not once the file is fading out to its handover: the sound stays down.
             if fadeInPending {
                 fadeInPending = false
-                Task { await ramp(to: 1, over: 0.9) }
+                // Read when the ramp starts: a fade-out that began in between wins.
+                Task {
+                    guard !fadingOut else { return }
+                    await ramp(to: 1, over: fadeInSeconds, linear: fadeInLinear)
+                }
             }
         case .waitingToPlayAtSpecifiedRate:
             switch state {
@@ -321,6 +439,8 @@ final class PlayerController {
     /// is retuned once with a fresh item, at the same live position; a refusal, or a second
     /// failure within a minute of the retune, is shown.
     private func fail(_ message: String, error: Error?, stalled: Bool = false) {
+        // A file playing out a crossfade has handed over: it is not retuned, it just ends.
+        if releasing { stop(); return }
         // A late error from the item a retune is about to replace must not call the retune off.
         guard !retunePending else { return }
         // A signal already failed (the 30 s start-up timeout) is finished: a late error from its
@@ -367,7 +487,7 @@ final class PlayerController {
             // the song that was showing goes back (a live channel re-sends it only when it changes).
             let line = Self.active === self ? MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtist] as? String : nil
             self.attach(url: tuned.url, seekTo: seekTo, title: tuned.title, subtitle: tuned.subtitle,
-                        isLive: tuned.isLive, fadeIn: tuned.fadeIn)
+                        isLive: tuned.isLive, fadeIn: tuned.fadeIn, fadeOut: tuned.fadeOut, endTail: tuned.endTail, cross: tuned.cross)
             if let line { self.showSong(line) }
             self.retunedAt = .now
             // The clock keeps the first tuning's start, so a later retune lands live too.
@@ -439,5 +559,7 @@ final class PlayerController {
         endObserver = nil
         if let token = failObserver { NotificationCenter.default.removeObserver(token) }
         failObserver = nil
+        if let token = tailObserver { player.removeTimeObserver(token) }
+        tailObserver = nil
     }
 }

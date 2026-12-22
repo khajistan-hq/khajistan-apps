@@ -72,6 +72,10 @@ struct Programming: Decodable, Sendable {
         /// What kind of thing the programme is, in the schedule's own words ("Afghan news
         /// footage"); the guide's facts line carries it.
         var kind_line: String? = nil
+        /// The seconds this programme overlaps the next (owner, 2026-12-21: "Schedule counts it").
+        /// The builder writes it on Lost Lollywood Soundtracks and cuts the strips with it; the
+        /// clock counts it (`runSeconds`) and the players cross the two files over it.
+        var crossfade: Double? = nil
     }
 
     struct Slot: Decodable, Hashable, Sendable {
@@ -117,7 +121,7 @@ extension Programming.Programme {
     private enum CodingKeys: String, CodingKey {
         case id, title, seconds, nominal_minutes, clean_start, clean_end, show, channel
         case play_url, audio_only, custodian, transfer, work_kind, country, description, subtitle_url
-        case display_title, display_title_en, year, part, kind_line
+        case display_title, display_title_en, year, part, kind_line, crossfade
     }
 
     init(from decoder: Decoder) throws {
@@ -144,6 +148,7 @@ extension Programming.Programme {
         year = (try? values.decodeIfPresent(Int.self, forKey: .year)) ?? nil
         part = (try? values.decodeIfPresent(String.self, forKey: .part)) ?? nil
         kind_line = (try? values.decodeIfPresent(String.self, forKey: .kind_line)) ?? nil
+        crossfade = (try? values.decodeIfPresent(Double.self, forKey: .crossfade)) ?? nil
     }
 }
 

@@ -31,7 +31,13 @@ final class TransmissionStore {
     private(set) var phase: Phase = .idle
     private(set) var channelNumber = 1
     private(set) var programming: Programming?
-    let player = PlayerController()
+    /// Two players, as on the Apple TV: at a crossfade the next programme starts on the one behind
+    /// while the one in front plays out its fade (HandoverFade). Everything else uses `player`.
+    let playerA = PlayerController()
+    let playerB = PlayerController()
+    private(set) var aIsFront = true
+    var player: PlayerController { aIsFront ? playerA : playerB }
+    private var behind: PlayerController { aIsFront ? playerB : playerA }
 
     /// The station month `programming` was fetched for.
     @ObservationIgnored private var month: String?
@@ -263,6 +269,7 @@ final class TransmissionStore {
         channelNumber = channel
         let gen = beginTune()
         player.stop()
+        behind.stop()
         phase = .tuning
         await loadSchedule()
         guard gen == generation else { return }
@@ -298,9 +305,16 @@ final class TransmissionStore {
         player.pause()
     }
 
+    /// A channel change ends a file still playing out its crossfade at once, before the fade-out
+    /// of the programme in front.
+    func stopOutgoing() {
+        if behind.releasing { behind.stop() }
+    }
+
     func stop() {
         _ = beginTune()
         player.stop()
+        behind.stop()
         phase = .idle
     }
 
@@ -317,19 +331,24 @@ final class TransmissionStore {
         await play(air, generation: gen)
     }
 
-    private func play(_ air: OnAir, generation gen: Int) async {
+    /// `handover` is true only when the programme before it on this channel has just ended: the
+    /// sound then comes up as HandoverFade says, and a tune-in keeps the player's own ramp.
+    private func play(_ air: OnAir, generation gen: Int, handover: Bool = false) async {
         guard let playURL = air.programme?.play_url, let route = Transmission.route(for: playURL) else {
             phase = .failed("This programme has no playable source.")
             return
         }
         guard let url = await carrier(for: route, generation: gen) else { return }
         guard gen == generation else { return }
+        player.mayCross = { [weak self] in self?.crossesNow() ?? false }
         player.onEnded = { [weak self] in
             Task { @MainActor in
                 await self?.handover()
             }
         }
-        player.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name)
+        player.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
+                      fadeOut: HandoverFade.fadeOut(air), fadeInOver: HandoverFade.fadeIn(air, handover: handover),
+                      endTail: ProgrammeEnd.tail(air), cross: HandoverFade.crossfade(air))
         phase = .onAir(air)
     }
 
@@ -354,11 +373,33 @@ final class TransmissionStore {
         }
         let gen = beginTune()
         if let next = StationClock.following(current, in: p, at: now) {
+            // A crossfade: the file in front plays on under the next, which starts on the other player.
+            if player.releasing {
+                let old = player
+                behind.stop()
+                aIsFront.toggle()
+                old.onEnded = nil
+                old.playsOutWhile = { [weak self] in
+                    guard let self else { return false }
+                    return self.player.state == .playing || self.player.state == .tuning
+                }
+            }
             player.state = .tuning
-            await play(next, generation: gen)
+            await play(next, generation: gen, handover: true)
         } else {
             goOffAir(p, channelId: current.channelId, at: now, generation: gen)
         }
+    }
+
+    /// Whether the programme on air may start the next one under it at its crossing point. Not
+    /// where the roster is spent and the clock still has this programme on air (or nothing):
+    /// handing over there would start the strip's first programme again, so it fades out alone
+    /// and hands over at its end, as the site's crossfadeHandover does.
+    private func crossesNow() -> Bool {
+        guard case .onAir(let air) = phase, let p = programming else { return false }
+        if air.rosterIndex < air.slot.programmes.count - 1 { return true }
+        guard let on = StationClock.onAir(p, channelId: air.channelId, at: ServerClock.now()) else { return false }
+        return on.programmeId != air.programmeId
     }
 
     // MARK: - Off air

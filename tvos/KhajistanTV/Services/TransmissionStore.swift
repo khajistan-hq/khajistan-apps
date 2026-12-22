@@ -515,7 +515,8 @@ final class TransmissionStore {
         next.stop()
         next.holdsSound = true
         next.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
-                    listen: Self.dancerMayListen(air, channel: target))
+                    listen: Self.dancerMayListen(air, channel: target), fadeOut: HandoverFade.fadeOut(air),
+                    endTail: ProgrammeEnd.tail(air), cross: HandoverFade.crossfade(air))
         return PendingSwitch(channel: target, air: air, generation: gen)
     }
 
@@ -529,6 +530,7 @@ final class TransmissionStore {
         channelNumber = pending.channel
         old.onEnded = nil
         old.stop()
+        player.mayCross = { [weak self] in self?.crossesNow() ?? false }
         player.onEnded = { [weak self] in
             Task { @MainActor in
                 await self?.handover()
@@ -602,7 +604,9 @@ final class TransmissionStore {
         await play(air, generation: gen)
     }
 
-    private func play(_ air: OnAir, generation gen: Int) async {
+    /// `handover` is true only when the programme before it on this channel has just ended: the
+    /// sound then comes up as HandoverFade says, and a tune-in keeps the player's own ramp.
+    private func play(_ air: OnAir, generation gen: Int, handover: Bool = false) async {
         #if DEBUG
         // With a schedule file there is no account: the overlay is drawn over no picture.
         // `-kjtransmissionpicture YES` plays the UI tests' own video file (Fixtures/recorded/media)
@@ -623,13 +627,16 @@ final class TransmissionStore {
         }
         guard let url = await carrier(for: route, generation: gen) else { return }
         guard gen == generation else { return }
+        player.mayCross = { [weak self] in self?.crossesNow() ?? false }
         player.onEnded = { [weak self] in
             Task { @MainActor in
                 await self?.handover()
             }
         }
         player.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
-                      listen: Self.dancerMayListen(air, channel: channelNumber))
+                      listen: Self.dancerMayListen(air, channel: channelNumber),
+                      fadeOut: HandoverFade.fadeOut(air), fadeInOver: HandoverFade.fadeIn(air, handover: handover),
+                      endTail: ProgrammeEnd.tail(air), cross: HandoverFade.crossfade(air))
         phase = .onAir(air)
         watchSlotEnd(air, generation: gen)
         watchForCue(air, generation: gen)
@@ -705,8 +712,14 @@ final class TransmissionStore {
                 return
             }
             if held != nil, incoming.state != .idle { incoming.stop() }
+            // A crossfade: the file on screen plays on under the next, which starts on the other
+            // player. Whatever that one holds (a channel change tuning behind, still silent) goes.
+            if player.releasing {
+                if incoming.state != .idle { incoming.stop() }
+                swapLettingGo()
+            }
             player.state = .tuning
-            await play(next, generation: gen)
+            await play(next, generation: gen, handover: true)
         } else {
             if held != nil, incoming.state != .idle { incoming.stop() }
             goOffAir(p, channelId: current.channelId, at: now, generation: gen)
@@ -723,7 +736,8 @@ final class TransmissionStore {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, !Task.isCancelled, gen == self.generation else { return }
                 guard self.player.state == .playing, let item = self.player.player.currentItem,
-                      ProgrammeCue.due(duration: item.duration.seconds, at: item.currentTime().seconds) else { continue }
+                      ProgrammeCue.due(duration: ProgrammeEnd.length(duration: item.duration.seconds, tail: ProgrammeEnd.tail(air)),
+                                       at: item.currentTime().seconds) else { continue }
                 await self.cueNext(after: air, in: p, generation: gen)
                 return
             }
@@ -739,8 +753,11 @@ final class TransmissionStore {
         guard behind.state == .idle || behind.cued else { return }
         if behind.state != .idle { behind.stop() }
         behind.holdsSound = true
+        // A cue is only ever the programme after this one: it comes on at a handover.
         behind.attach(url: url, seekTo: next.seekTo, title: nowPlayingTitle(next), subtitle: next.show?.name,
-                      listen: Self.dancerMayListen(next, channel: channelNumber), cue: true)
+                      listen: Self.dancerMayListen(next, channel: channelNumber), cue: true,
+                      fadeOut: HandoverFade.fadeOut(next), fadeInOver: HandoverFade.fadeIn(next, handover: true),
+                      endTail: ProgrammeEnd.tail(next), cross: HandoverFade.crossfade(next))
         cue = (next, gen)
     }
 
@@ -755,10 +772,15 @@ final class TransmissionStore {
 
     /// The cut to the programme cued behind: it comes on screen and plays, the old one stops.
     private func cut(to next: OnAir, generation gen: Int) {
-        let old = player
-        aIsFront.toggle()
-        old.onEnded = nil
-        old.stop()
+        if player.releasing {
+            swapLettingGo()
+        } else {
+            let old = player
+            aIsFront.toggle()
+            old.onEnded = nil
+            old.stop()
+        }
+        player.mayCross = { [weak self] in self?.crossesNow() ?? false }
         player.onEnded = { [weak self] in
             Task { @MainActor in
                 await self?.handover()
@@ -770,20 +792,74 @@ final class TransmissionStore {
         watchForCue(next, generation: gen)
     }
 
+    /// The crossfade's swap: the player on screen, playing out its fade (`releasing`), goes behind
+    /// and keeps sounding while the programme in front is heard; the next plays on the other one.
+    private func swapLettingGo() {
+        let old = player
+        aIsFront.toggle()
+        old.onEnded = nil
+        old.playsOutWhile = { [weak self] in
+            guard let self else { return false }
+            return self.player.state == .playing || self.player.state == .tuning
+        }
+    }
+
+    /// Whether the file on screen reaches its crossing point within `seconds` (or is past it).
+    private func crossesBefore(_ air: OnAir, within seconds: Double) -> Bool {
+        guard let cross = HandoverFade.crossfade(air), let item = player.player.currentItem else { return false }
+        let crossAt = item.duration.seconds - (ProgrammeEnd.tail(air) ?? 0) - cross
+        let left = crossAt - item.currentTime().seconds
+        return left.isFinite && left <= seconds
+    }
+
+    /// A channel change ends a file still playing out its crossfade at once, before the fade-out
+    /// of the programme in front.
+    func stopOutgoing() {
+        if incoming.releasing { incoming.stop() }
+    }
+
     /// Sleeps until the slot `air` belongs to has ended, then hands over. A handover, a tune or
     /// a stop in the meantime replaces this watch.
     private func watchSlotEnd(_ air: OnAir, generation gen: Int) {
         slotWatch?.cancel()
         guard let left = StationClock.secondsLeft(in: air, at: Self.now()) else { return }
+        // A soundtrack still in its music at the strip's end (a player that fell behind the clock)
+        // fades out over the last seconds before it: the handover is at the same second either way.
+        // A second past the end, so the clock has the next strip by the time it is asked. Both
+        // waits run to fixed instants, so a watch that wakes late (the app was suspended) still
+        // hands over at once, as it did with one wait.
+        let due = Double(left + 1)
+        let lead = min(HandoverFade.defaultSeconds, due)
+        let handoverAt = ContinuousClock.now + .seconds(due)
         slotWatch = Task { [weak self] in
-            // A second past the end, so the clock has the next strip by the time it is asked.
-            try? await Task.sleep(for: .seconds(left + 1))
+            try? await Task.sleep(until: handoverAt - .seconds(lead))
             guard let self, !Task.isCancelled, gen == self.generation,
+                  case .onAir(let fading) = self.phase, fading.slot == air.slot, fading.date == air.date else { return }
+            // Not a soundtrack whose own crossing point comes first: the crossing fades it.
+            if HandoverFade.fades(fading), self.player.state == .playing,
+               !self.crossesBefore(fading, within: (handoverAt - ContinuousClock.now) / .seconds(1)) {
+                // A watch that woke late fades over what is left, not the whole lead.
+                let remaining = (handoverAt - ContinuousClock.now) / .seconds(1)
+                self.player.fadeToHandover(over: max(0.05, min(lead, remaining)))
+            }
+            try? await Task.sleep(until: handoverAt)
+            guard !Task.isCancelled, gen == self.generation,
                   case .onAir(let current) = self.phase, current.slot == air.slot, current.date == air.date else { return }
             // A task of its own: the handover replaces this watch, and a cancelled task cannot
             // finish the network calls tuning makes.
             Task { await self.handover() }
         }
+    }
+
+    /// Whether the programme on air may start the next one under it at its crossing point. Not
+    /// where the roster is spent and the clock still has this programme on air (or nothing):
+    /// handing over there would start the strip's first programme again, so it fades out alone
+    /// and hands over at its end, as the site's crossfadeHandover does.
+    private func crossesNow() -> Bool {
+        guard case .onAir(let air) = phase, let p = programming else { return false }
+        if air.rosterIndex < air.slot.programmes.count - 1 { return true }
+        guard let on = StationClock.onAir(p, channelId: air.channelId, at: Self.now()) else { return false }
+        return on.programmeId != air.programmeId
     }
 
     // MARK: - Off air

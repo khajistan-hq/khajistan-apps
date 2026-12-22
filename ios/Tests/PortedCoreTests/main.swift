@@ -2404,7 +2404,112 @@ func phoneVisualizerModes() throws {
     try expect(!Reverence.isReverent(name: "Khajistan Transmission \u{00B7} Channel 3", nativeName: nil, broadcaster: nil))
 }
 
+/// The Lost Lollywood Soundtracks fade at a handover (owner, 2026-12-21: "i need fade between the
+/// files playing on the lollywood soundtracks channel on the transmission so they dont abruptly
+/// stop before a new track starts", then the crossfade, then "Schedule counts it"). The website's
+/// attachHandoverFade, crossfadeHandover and runSeconds (archive PR 328, 0ecd1fae5). Figures
+/// written here, not read from HandoverFade.
+func handoverFadeOnlyOnTheSoundtracks() throws {
+    func programme(_ show: String, cleanEnd: Double?, crossfade: Double? = nil) -> Programming.Programme {
+        var p = Programming.Programme(id: "tv-yh-x", title: "x", seconds: 200, nominal_minutes: nil, clean_start: 10,
+                                      clean_end: cleanEnd, show: show, channel: 6, play_url: nil, audio_only: true,
+                                      custodian: nil, transfer: nil, work_kind: nil, country: nil, description: nil,
+                                      subtitle_url: nil)
+        p.crossfade = crossfade
+        return p
+    }
+    func air(_ show: String, cleanEnd: Double?, crossfade: Double? = nil, seekTo: Double = 0) -> OnAir {
+        let p = programme(show, cleanEnd: cleanEnd, crossfade: crossfade)
+        return OnAir(channelId: "ch6", date: "2026-12-21",
+                     slot: Programming.Slot(start: "00:00", start_minute: 0, minutes: 1440, show: show, programmes: [0]),
+                     rosterIndex: 0, show: Programming.Show(slug: show, name: show, line: nil, channel: "ch6"),
+                     programmeId: p.id, programme: p, into: 0, seekTo: seekTo, startLabel: "00:00", endLabel: "24:00")
+    }
+    // The clock counts the overlap where the schedule marks it, on the mark and not the show.
+    try expectEqual(StationClock.runSeconds(programme("lollywood-soundtracks", cleanEnd: 20)), 170)
+    try expectEqual(StationClock.runSeconds(programme("lollywood-soundtracks", cleanEnd: 20, crossfade: 4)), 166)
+    try expectEqual(StationClock.runSeconds(programme("state-tv", cleanEnd: 20, crossfade: 4)), 166)
+    try expectEqual(StationClock.runSeconds(programme("lollywood-soundtracks", cleanEnd: 20, crossfade: 0)), 170)
+    // The mark decodes; a wrong type is dropped, never fatal to the month.
+    let decoder = JSONDecoder()
+    let marked = try decoder.decode(Programming.Programme.self, from: Data(#"{"id":"a","title":"a","crossfade":4}"#.utf8))
+    try expectEqual(marked.crossfade, 4)
+    let odd = try decoder.decode(Programming.Programme.self, from: Data(#"{"id":"b","title":"b","crossfade":"4"}"#.utf8))
+    try expectEqual(odd.crossfade, nil)
+
+    // Marked: the handover is the crossing point, crossfade seconds before the music ends, and
+    // both fades take the mark's length. No fade-out before it: the crossing fades the old file.
+    let crossing = air("lollywood-soundtracks", cleanEnd: 20, crossfade: 4)
+    try expectEqual(HandoverFade.crossfade(crossing), 4)
+    try expectEqual(ProgrammeEnd.tail(crossing), 20)
+    try expect(ProgrammeEnd.reached(at: 176, duration: 200, tail: 20 + 4))
+    try expect(!ProgrammeEnd.reached(at: 175.9, duration: 200, tail: 20 + 4))
+    // Only a soundtrack crosses: a mark anywhere else changes the clock and nothing in the player.
+    try expectEqual(HandoverFade.crossfade(air("state-tv", cleanEnd: 20, crossfade: 4)), nil)
+    try expect(HandoverFade.fadeOut(crossing) == nil)
+    try expectEqual(HandoverFade.fadeIn(crossing, handover: true), 4)
+    try expectEqual(HandoverFade.fadeIn(air("lollywood-soundtracks", cleanEnd: 20, crossfade: 6), handover: true), 6)
+
+    // Unmarked soundtrack: fade out over the 4 s before the music ends, hand over there, and the
+    // next fades in over 4 s.
+    let soundtrack = air("lollywood-soundtracks", cleanEnd: 20)
+    try expectEqual(HandoverFade.crossfade(soundtrack), nil)
+    try expectEqual(ProgrammeEnd.tail(soundtrack), 20)
+    try expectEqual(HandoverFade.fadeOut(soundtrack)?.tail, 20)
+    try expectEqual(HandoverFade.fadeOut(soundtrack)?.seconds, 4)
+    try expectEqual(HandoverFade.fadeOut(air("lollywood-soundtracks", cleanEnd: nil))?.tail, 0)
+    try expectEqual(HandoverFade.fadeIn(soundtrack, handover: true), 4)
+    // Also when the file joins the clock past its head: keyed on the handover, not the position.
+    try expectEqual(HandoverFade.fadeIn(air("lollywood-soundtracks", cleanEnd: 20, seekTo: 37), handover: true), 4)
+    // A viewer tuning in gets the player's own ramp.
+    try expectEqual(HandoverFade.fadeIn(soundtrack, handover: false), nil)
+    // No other show fades.
+    let other = air("state-tv", cleanEnd: 20)
+    try expect(HandoverFade.fadeOut(other) == nil)
+    try expectEqual(HandoverFade.fadeIn(other, handover: true), nil)
+
+    // A 200 s file with 20 s of dead air: the music ends at 180, so the fade runs 176 to 180.
+    try expectEqual(HandoverFade.outRamp(at: 175.9, duration: 200, tail: 20), nil)
+    try expectEqual(HandoverFade.outRamp(at: 176, duration: 200, tail: 20), 4)
+    try expectEqual(HandoverFade.outRamp(at: 179.5, duration: 200, tail: 20), 0.5)
+    try expectEqual(HandoverFade.outRamp(at: 190, duration: 200, tail: 20), 0)
+    try expectEqual(HandoverFade.outRamp(at: 0, duration: .nan, tail: 0), nil)
+}
+
+/// A programme hands over at its clean_end, as the site's receiver does and as the station clock
+/// counts it (owner, 2026-12-21: "Fix the apps"): 120 of the 654 soundtracks end in up to 29.5 s
+/// of silence, and an app that played to the file's end put that dead air between two tracks.
+/// Figures written here, not read from ProgrammeEnd.
+func programmeHandsOverAtItsCleanEnd() throws {
+    func air(_ show: String, cleanEnd: Double?) -> OnAir {
+        let p = Programming.Programme(id: "p", title: "p", seconds: 200, nominal_minutes: nil, clean_start: nil,
+                                      clean_end: cleanEnd, show: show, channel: 1, play_url: nil, audio_only: nil,
+                                      custodian: nil, transfer: nil, work_kind: nil, country: nil, description: nil,
+                                      subtitle_url: nil)
+        return OnAir(channelId: "c", date: "2026-12-21",
+                     slot: Programming.Slot(start: "00:00", start_minute: 0, minutes: 1440, show: show, programmes: [0]),
+                     rosterIndex: 0, show: Programming.Show(slug: show, name: show, line: nil, channel: "c"),
+                     programmeId: p.id, programme: p, into: 0, seekTo: 0, startLabel: "00:00", endLabel: "24:00")
+    }
+    // Every show, as on the site: a soundtrack's silence and an uploader's closing slide alike.
+    try expectEqual(ProgrammeEnd.tail(air("lollywood-soundtracks", cleanEnd: 20)), 20)
+    try expectEqual(ProgrammeEnd.tail(air("mujra-masti", cleanEnd: 7.5)), 7.5)
+    // No clean_end, or zero: the file plays to its end.
+    try expectEqual(ProgrammeEnd.tail(air("lollywood-soundtracks", cleanEnd: nil)), nil)
+    try expectEqual(ProgrammeEnd.tail(air("lollywood-soundtracks", cleanEnd: 0)), nil)
+    // A 200 s file with 20 s of dead air hands over at 180, not 200.
+    try expect(!ProgrammeEnd.reached(at: 179.9, duration: 200, tail: 20))
+    try expect(ProgrammeEnd.reached(at: 180, duration: 200, tail: 20))
+    try expect(ProgrammeEnd.reached(at: 190, duration: 200, tail: 20))
+    try expect(!ProgrammeEnd.reached(at: 190, duration: .nan, tail: 20), "a length not yet known never ends early")
+    try expect(!ProgrammeEnd.reached(at: 0, duration: 0, tail: 20))
+    try expectEqual(ProgrammeEnd.length(duration: 200, tail: 20), 180)
+    try expectEqual(ProgrammeEnd.length(duration: 200, tail: nil), 200)
+}
+
 let tests: [(String, () throws -> Void)] = [
+    ("A programme hands over at its clean_end", programmeHandsOverAtItsCleanEnd),
+    ("Handover fade: only the soundtracks, keyed on the handover", handoverFadeOnlyOnTheSoundtracks),
     ("Visualizer: the phone's modes", phoneVisualizerModes),
     ("Skin follows the sun: noon, midnight, 0 degrees, either side of +6", skinFollowsTheSun),
     ("Skin hex triples", skinColours),

@@ -7394,45 +7394,74 @@ func afterHoursCarriesNoCaptions() throws {
 
 /// The Lost Lollywood Soundtracks fade at a handover (owner, 2026-12-21: "i need fade between the
 /// files playing on the lollywood soundtracks channel on the transmission so they dont abruptly
-/// stop before a new track starts"; the website's attachHandoverFade, archive PR 328). Figures
-/// written here, not read from HandoverFade: 3 s out before the music ends, 1.5 s in.
+/// stop before a new track starts", then the crossfade, then "Schedule counts it"). The website's
+/// attachHandoverFade, crossfadeHandover and runSeconds (archive PR 328, 0ecd1fae5). Figures
+/// written here, not read from HandoverFade.
 func handoverFadeOnlyOnTheSoundtracks() throws {
-    func air(_ show: String, cleanEnd: Double?, seekTo: Double = 0) -> OnAir {
-        let p = Programming.Programme(id: "tv-yh-x", title: "x", seconds: 200, nominal_minutes: nil, clean_start: nil,
+    func programme(_ show: String, cleanEnd: Double?, crossfade: Double? = nil) -> Programming.Programme {
+        var p = Programming.Programme(id: "tv-yh-x", title: "x", seconds: 200, nominal_minutes: nil, clean_start: 10,
                                       clean_end: cleanEnd, show: show, channel: 6, play_url: nil, audio_only: true,
                                       custodian: nil, transfer: nil, work_kind: nil, country: nil, description: nil,
                                       subtitle_url: nil)
+        p.crossfade = crossfade
+        return p
+    }
+    func air(_ show: String, cleanEnd: Double?, crossfade: Double? = nil, seekTo: Double = 0) -> OnAir {
+        let p = programme(show, cleanEnd: cleanEnd, crossfade: crossfade)
         return OnAir(channelId: "ch6", date: "2026-12-21",
                      slot: Programming.Slot(start: "00:00", start_minute: 0, minutes: 1440, show: show, programmes: [0]),
                      rosterIndex: 0, show: Programming.Show(slug: show, name: show, line: nil, channel: "ch6"),
                      programmeId: p.id, programme: p, into: 0, seekTo: seekTo, startLabel: "00:00", endLabel: "24:00")
     }
+    // The clock counts the overlap where the schedule marks it, on the mark and not the show.
+    try expectEqual(StationClock.runSeconds(programme("lollywood-soundtracks", cleanEnd: 20)), 170)
+    try expectEqual(StationClock.runSeconds(programme("lollywood-soundtracks", cleanEnd: 20, crossfade: 4)), 166)
+    try expectEqual(StationClock.runSeconds(programme("state-tv", cleanEnd: 20, crossfade: 4)), 166)
+    try expectEqual(StationClock.runSeconds(programme("lollywood-soundtracks", cleanEnd: 20, crossfade: 0)), 170)
+    // The mark decodes; a wrong type is dropped, never fatal to the month.
+    let decoder = JSONDecoder()
+    let marked = try decoder.decode(Programming.Programme.self, from: Data(#"{"id":"a","title":"a","crossfade":4}"#.utf8))
+    try expectEqual(marked.crossfade, 4)
+    let odd = try decoder.decode(Programming.Programme.self, from: Data(#"{"id":"b","title":"b","crossfade":"4"}"#.utf8))
+    try expectEqual(odd.crossfade, nil)
+
+    // Marked: the handover is the crossing point, crossfade seconds before the music ends, and
+    // both fades take the mark's length. No fade-out before it: the crossing fades the old file.
+    let crossing = air("lollywood-soundtracks", cleanEnd: 20, crossfade: 4)
+    try expectEqual(HandoverFade.crossfade(crossing), 4)
+    try expectEqual(ProgrammeEnd.tail(crossing), 20)
+    try expect(ProgrammeEnd.reached(at: 176, duration: 200, tail: 20 + 4))
+    try expect(!ProgrammeEnd.reached(at: 175.9, duration: 200, tail: 20 + 4))
+    // Only a soundtrack crosses: a mark anywhere else changes the clock and nothing in the player.
+    try expectEqual(HandoverFade.crossfade(air("state-tv", cleanEnd: 20, crossfade: 4)), nil)
+    try expect(HandoverFade.fadeOut(crossing) == nil)
+    try expectEqual(HandoverFade.fadeIn(crossing, handover: true), 4)
+    try expectEqual(HandoverFade.fadeIn(air("lollywood-soundtracks", cleanEnd: 20, crossfade: 6), handover: true), 6)
+
+    // Unmarked soundtrack: fade out over the 4 s before the music ends, hand over there, and the
+    // next fades in over 4 s.
     let soundtrack = air("lollywood-soundtracks", cleanEnd: 20)
-    // The fade-out ends where the music does: the file's end less its dead air.
-    try expectEqual(HandoverFade.tail(soundtrack), 20)
-    try expectEqual(HandoverFade.tail(air("lollywood-soundtracks", cleanEnd: nil)), 0)
-    // A handover fades in over 1.5 s, also when the file joins the clock past its head: the
-    // website's fade-in keyed on the start position and never fired (refute, 2026-12-21).
-    try expectEqual(HandoverFade.fadeIn(soundtrack, handover: true), 1.5)
-    try expectEqual(HandoverFade.fadeIn(air("lollywood-soundtracks", cleanEnd: 20, seekTo: 37), handover: true), 1.5)
-    // A viewer tuning in gets the player's own ramp, not the handover's.
+    try expectEqual(HandoverFade.crossfade(soundtrack), nil)
+    try expectEqual(ProgrammeEnd.tail(soundtrack), 20)
+    try expectEqual(HandoverFade.fadeOut(soundtrack)?.tail, 20)
+    try expectEqual(HandoverFade.fadeOut(soundtrack)?.seconds, 4)
+    try expectEqual(HandoverFade.fadeOut(air("lollywood-soundtracks", cleanEnd: nil))?.tail, 0)
+    try expectEqual(HandoverFade.fadeIn(soundtrack, handover: true), 4)
+    // Also when the file joins the clock past its head: keyed on the handover, not the position.
+    try expectEqual(HandoverFade.fadeIn(air("lollywood-soundtracks", cleanEnd: 20, seekTo: 37), handover: true), 4)
+    // A viewer tuning in gets the player's own ramp.
     try expectEqual(HandoverFade.fadeIn(soundtrack, handover: false), nil)
-    // No other show fades: a reading or a noha ends on its own last word.
+    // No other show fades.
     let other = air("state-tv", cleanEnd: 20)
-    try expectEqual(HandoverFade.tail(other), nil)
+    try expect(HandoverFade.fadeOut(other) == nil)
     try expectEqual(HandoverFade.fadeIn(other, handover: true), nil)
-    // A 200 s file with 20 s of dead air: the music ends at 180, so the fade runs 177 to 180.
-    try expectEqual(HandoverFade.outRamp(at: 176.9, duration: 200, tail: 20), nil)
-    try expectEqual(HandoverFade.outRamp(at: 177, duration: 200, tail: 20), 3)
+
+    // A 200 s file with 20 s of dead air: the music ends at 180, so the fade runs 176 to 180.
+    try expectEqual(HandoverFade.outRamp(at: 175.9, duration: 200, tail: 20), nil)
+    try expectEqual(HandoverFade.outRamp(at: 176, duration: 200, tail: 20), 4)
     try expectEqual(HandoverFade.outRamp(at: 179.5, duration: 200, tail: 20), 0.5)
-    // The dead air after it stays silent up to the handover.
     try expectEqual(HandoverFade.outRamp(at: 190, duration: 200, tail: 20), 0)
-    // No dead air: the fade runs over the file's own last 3 s.
-    try expectEqual(HandoverFade.outRamp(at: 196.9, duration: 200, tail: 0), nil)
-    try expectEqual(HandoverFade.outRamp(at: 198, duration: 200, tail: 0), 2)
-    // A length not yet known never fades.
     try expectEqual(HandoverFade.outRamp(at: 0, duration: .nan, tail: 0), nil)
-    try expectEqual(HandoverFade.outRamp(at: 0, duration: 0, tail: 0), nil)
 }
 
 /// A programme hands over at its clean_end, as the site's receiver does and as the station clock

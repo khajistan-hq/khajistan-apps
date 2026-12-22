@@ -254,7 +254,9 @@ enum StationClock {
             let nominal = prog?.nominal_minutes ?? 0
             whole = (nominal != 0 ? nominal : 8) * 60
         }
-        return max(1, whole - (prog?.clean_start ?? 0) - (prog?.clean_end ?? 0))
+        // The overlap with the next programme is the next one's time, as kj-station-clock.js counts it.
+        let overlap = (prog?.crossfade ?? 0) > 0 ? prog?.crossfade ?? 0 : 0
+        return max(1, whole - (prog?.clean_start ?? 0) - (prog?.clean_end ?? 0) - overlap)
     }
 
     /// Where inside a slot the clock has reached: which roster entry, and how many seconds into
@@ -1179,7 +1181,8 @@ struct GuideCell: Equatable, Sendable {
 /// "Fix the apps": 120 of 654 soundtracks end in up to 29.5 s of it) and an uploader's closing
 /// slide alike. An app that played to the file's end ran that much behind the clock.
 enum ProgrammeEnd {
-    /// The seconds of tail not played, or nil when the file plays to its end.
+    /// The seconds of tail not played, or nil when the file plays to its end. A soundtrack that
+    /// crosses (HandoverFade.crossfade) starts the next that many seconds before this point.
     static func tail(_ air: OnAir) -> Double? {
         guard let tail = air.programme?.clean_end, tail > 0 else { return nil }
         return tail
@@ -1199,41 +1202,59 @@ enum ProgrammeEnd {
 
 /// The fade at a handover on the Lost Lollywood Soundtracks (owner, 2026-12-21: "i need fade
 /// between the files playing on the lollywood soundtracks channel on the transmission so they
-/// dont abruptly stop before a new track starts"). The website's attachHandoverFade (archive
-/// PR 328): the soundtracks are cut out of films and most stop mid-note, so the outgoing file
-/// fades out over the 3 s before its music ends and the next fades in over 1.5 s. The fade lives
-/// inside each file's own running time: the handover is not moved. Only this show: a reading or
-/// a noha ends on its own last word, and a fade there would clip it.
+/// dont abruptly stop before a new track starts"; then "i need fadde between two tracks playing,
+/// no id playing in between", and of two clips the owner chose the crossfade). The website's
+/// attachHandoverFade and crossfadeHandover (archive PR 328). The soundtracks are cut out of films
+/// and most stop mid-note. Where the schedule marks a programme's `crossfade`, the next one starts
+/// that many seconds before this one's music ends (the file less `clean_end`), under it: the old
+/// falls to silence and the new rises over the same seconds, both straight lines. The clock
+/// counts the overlap. Unmarked, a soundtrack fades out over `seconds` before its music ends and
+/// the next fades in after it. No station id plays between them either way: the apps play none.
 enum HandoverFade {
     static let shows: Set<String> = ["lollywood-soundtracks"]
-    static let outSeconds = 3.0
-    static let inSeconds = 1.5
+    /// The fade where the schedule marks no crossfade.
+    static let defaultSeconds = 4.0
 
-    private static func fades(_ air: OnAir) -> Bool {
+    /// Only this show fades: a reading or a noha ends on its own last word.
+    static func fades(_ air: OnAir) -> Bool {
         (air.programme?.show ?? air.show?.slug).map(shows.contains) ?? false
     }
 
-    /// The seconds of dead air at the end of a programme whose sound fades out (its `clean_end`,
-    /// which on a sound-only file marks silence), or nil for a programme that does not fade.
-    static func tail(_ air: OnAir) -> Double? {
-        fades(air) ? max(0, air.programme?.clean_end ?? 0) : nil
+    /// The schedule's crossfade mark on a soundtrack: the next programme starts that many seconds
+    /// before this one's music ends. The builder writes it only on this show.
+    static func crossfade(_ air: OnAir) -> Double? {
+        guard fades(air), let seconds = air.programme?.crossfade, seconds > 0 else { return nil }
+        return seconds
     }
 
-    /// How long the sound takes to come up: `inSeconds` at a handover onto a programme that
-    /// fades, nil (the player's own ramp) on a tune-in or any other show. Keyed on the handover,
-    /// never on where the file starts: the next file can join the clock past its head, and the
-    /// website's fade-in that read the start position never fired.
+    /// How long this programme's fades take: its crossfade, else `defaultSeconds`.
+    static func seconds(_ air: OnAir) -> Double {
+        crossfade(air) ?? defaultSeconds
+    }
+
+    /// The fade-out before the handover of an unmarked soundtrack: over `seconds` up to the end
+    /// of its music, `clean_end` seconds before the file's end. Nil where it does not fade or
+    /// where it crosses instead (the crossing fades it after the handover).
+    static func fadeOut(_ air: OnAir) -> (tail: Double, seconds: Double)? {
+        guard fades(air), crossfade(air) == nil else { return nil }
+        return (max(0, air.programme?.clean_end ?? 0), defaultSeconds)
+    }
+
+    /// How long the sound takes to come up, in a straight line: `seconds` at a handover onto a
+    /// soundtrack, nil (the player's own ramp) on a tune-in or any other show. Keyed on the
+    /// handover, never on where the file starts: the website's fade-in that read the start
+    /// position never fired.
     static func fadeIn(_ air: OnAir, handover: Bool) -> Double? {
-        handover && fades(air) ? inSeconds : nil
+        handover && fades(air) ? seconds(air) : nil
     }
 
-    /// At `t` seconds into a file `duration` long whose last `tail` seconds are dead air: nil
-    /// before the fade-out, else the seconds left to bring the sound to nothing over (0 once the
-    /// music has ended, so the dead air stays silent). A length not yet known never fades.
-    static func outRamp(at t: Double, duration: Double, tail: Double) -> Double? {
+    /// At `t` seconds into a file `duration` long whose music ends `tail` seconds before its end:
+    /// nil before the fade-out of `seconds`, else the seconds left to bring the sound to nothing
+    /// over (0 once the music has ended). A length not yet known never fades.
+    static func outRamp(at t: Double, duration: Double, tail: Double, seconds: Double = defaultSeconds) -> Double? {
         guard duration.isFinite, duration > 0, t.isFinite else { return nil }
         let end = duration - tail
-        guard t >= end - outSeconds else { return nil }
+        guard t >= end - seconds else { return nil }
         return max(0, end - t)
     }
 }

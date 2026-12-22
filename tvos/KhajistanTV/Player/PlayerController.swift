@@ -245,7 +245,7 @@ final class PlayerController {
                 let music = duration - (end ?? 0)
                 // Latched only once someone is told: a player tuned behind, with no `onEnded`
                 // yet, hands over on the first tick after it has one.
-                if let cross, !self.crossDecided, !self.endedEarly, self.onEnded != nil, self.state == .playing,
+                if let cross, music > cross, !self.crossDecided, !self.endedEarly, self.onEnded != nil, self.state == .playing,
                    ProgrammeEnd.reached(at: time.seconds, duration: duration, tail: (end ?? 0) + cross) {
                     self.crossDecided = true
                     // Down to nothing where the music ends.
@@ -525,7 +525,12 @@ final class PlayerController {
     }
 
     func stop() {
+        // A player that played out a crossfade leaves the Now Playing card to the programme in front.
+        let wasReleasing = releasing
         releasing = false
+        // A cue's or a switch's silence ends with it: the next signal on this player is heard
+        // (cueNext and switchBehind set it again after their stop()).
+        holdsSound = false
         // Muted by the PiP window for a broadcast's rejoin: the next signal is heard.
         player.isMuted = false
         fadeTask?.cancel()
@@ -542,7 +547,7 @@ final class PlayerController {
         player.pause()
         player.replaceCurrentItem(with: nil)
         removeItemObservers()
-        if !wasCued { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+        if !wasCued && !wasReleasing { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         state = .idle
         signal = nil
     }
@@ -751,6 +756,8 @@ final class PlayerController {
     /// (SupabaseRoute.retunesPlayback) is retuned once with a fresh item, at the same live
     /// position; a refusal, or a second failure within a minute of the retune, is shown.
     private func fail(error: Error?, stalled: Bool = false) {
+        // A file playing out a crossfade has handed over: it is not retuned, it just ends.
+        if releasing { stop(); return }
         // A cued signal that fails is not retuned out of sight: the cut loads the programme anew.
         if cued {
             cueReady = false

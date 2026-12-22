@@ -817,7 +817,7 @@ final class TransmissionStore {
             try? await Task.sleep(until: handoverAt - .seconds(lead))
             guard let self, !Task.isCancelled, gen == self.generation,
                   case .onAir(let fading) = self.phase, fading.slot == air.slot, fading.date == air.date else { return }
-            if HandoverFade.fadeOut(fading) != nil, self.player.state == .playing {
+            if HandoverFade.fades(fading), self.player.state == .playing {
                 // A watch that woke late fades over what is left, not the whole lead.
                 let remaining = (handoverAt - ContinuousClock.now) / .seconds(1)
                 self.player.fadeToHandover(over: max(0.05, min(lead, remaining)))

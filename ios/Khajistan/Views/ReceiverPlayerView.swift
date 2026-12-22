@@ -166,6 +166,7 @@ struct ReceiverDevice: View {
     @Environment(\.palette) private var palette
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalClass
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var tuner: ReceiverTuner { model.tuner }
     private var player: PlayerController { tuner.player }
@@ -173,7 +174,9 @@ struct ReceiverDevice: View {
 
     var body: some View {
         Group {
-            if sizeClass == .regular && verticalClass != .compact {
+            // At the accessibility sizes the column beside a 560 pt set held a few letters a line
+            // ("SURF- / ING…"), so there the words go under the set, as on a phone.
+            if sizeClass == .regular && verticalClass != .compact && !typeSize.isAccessibilitySize {
                 // An iPad: the set sits beside its words.
                 HStack(alignment: .top, spacing: 28) {
                     set.frame(width: 560)
@@ -183,7 +186,9 @@ struct ReceiverDevice: View {
                 // A phone, upright or on its side (where ReceiverView stands the set beside the
                 // page): the words under the set.
                 VStack(alignment: .leading, spacing: 10) {
-                    set
+                    // An iPad here keeps the 560 pt set: full width, its 16:9 screen alone filled
+                    // the height of an iPad on its side.
+                    set.frame(maxWidth: sizeClass == .regular ? 560 : .infinity)
                     if !fullScreen { copy }
                 }
             }
@@ -233,6 +238,7 @@ struct ReceiverDevice: View {
                             .background(item == part ? palette.onBand : .clear)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityShowsLargeContentViewer { Text(item.title) }
                     .accessibilityAddTraits(item == part ? .isSelected : [])
                     .accessibilityIdentifier("part-\(item.rawValue)")
                 }
@@ -241,6 +247,9 @@ struct ReceiverDevice: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.band)
+        // At the accessibility text sizes the names would outgrow the strip; they stop at the
+        // largest standard size, and a long press on one shows it large.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     // MARK: Screen
@@ -271,6 +280,9 @@ struct ReceiverDevice: View {
                     .lineLimit(3)
                     .minimumScaleFactor(0.6)
                     .padding(.horizontal, 20)
+                    // The screen is a fixed 16:9 box and a radio's name is written nowhere else; at
+                    // the accessibility sizes it shrank to "A…". It stops at the largest standard size.
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -323,6 +335,9 @@ struct ReceiverDevice: View {
         .padding(.horizontal, 4)
         .background(palette.band)
         .environment(\.palette, palette.onBandPlate)
+        // The keys are a fixed 46 x 44; an icon that grew with the text size spilled over its
+        // neighbours. It stops at the largest standard size, and a long press shows it large.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     /// Captions, said as every player says them: CC, filled in while they are on.
@@ -335,20 +350,23 @@ struct ReceiverDevice: View {
                 .frame(width: 32, height: 22)
                 .background(on ? palette.onBand : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay { if !on { RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(palette.onBand, lineWidth: 2) } }
-                .frame(width: 46, height: 44)
+                .frame(maxWidth: 46, minHeight: 44, maxHeight: 44)
         }
         .buttonStyle(HouseButtonStyle(padding: EdgeInsets()))
         .accessibilityLabel(on ? "Turn captions off" : "Turn captions on")
+        .accessibilityShowsLargeContentViewer { Text(on ? "Turn captions off" : "Turn captions on") }
         .accessibilityIdentifier("receiverCC")
     }
 
     private func key(_ symbol: String, _ label: String, _ id: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.body.weight(.bold)).frame(width: 46, height: 44)
+            // Up to 46 wide: seven keys are 330 pt, and the landscape set is 320 (ReceiverView).
+            Image(systemName: symbol).font(.body.weight(.bold)).frame(maxWidth: 46, minHeight: 44, maxHeight: 44)
         }
         .buttonStyle(HouseButtonStyle(padding: EdgeInsets()))
         .disabled(!enabled)
         .accessibilityLabel(label)
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
         .accessibilityIdentifier(id)
     }
 

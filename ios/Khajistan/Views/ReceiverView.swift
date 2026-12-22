@@ -31,6 +31,16 @@ struct ReceiverView: View {
     /// The set's width beside the page on a phone on its side.
     private static let sideSetWidth: CGFloat = 320
     @Environment(\.verticalSizeClass) private var verticalClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private static let setAnchor = "receiverSet"
+
+    /// On, upright, at a standard text size: the set stays above the page. At the accessibility
+    /// sizes the set and its words left the page a 110 pt window on an iPhone SE, and none on an
+    /// iPad on its side (both share one size class, so iPad portrait cannot be told apart); there
+    /// it stays in the page, where it sits when off, and comes into view when tuned.
+    private var docked: Bool {
+        model.tuner.source != nil && verticalClass != .compact && !typeSize.isAccessibilitySize
+    }
 
     var body: some View {
         Group {
@@ -49,11 +59,15 @@ struct ReceiverView: View {
                 VStack(spacing: 0) {
                     // On, the set stays above the page while the reader browses; off, it is the
                     // top of the page and scrolls away with it.
-                    if model.tuner.source != nil {
+                    if docked {
                         device
                             .padding(.horizontal, KJLayout.inset)
                             .kjColumn(KJLayout.wideWidth)
                             .padding(.vertical, 8)
+                            // Its own height first: shared with the page, the 16:9 screen shrank
+                            // as the words under it grew with the text size, and a station's name
+                            // broke mid-word. The page scrolls in what is left.
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     page
                 }
@@ -96,7 +110,10 @@ struct ReceiverView: View {
                         Text(note).kjSmall(faint: true)
                             .accessibilityIdentifier("receiverSignInNote")
                     }
-                    if model.tuner.source == nil { device }
+                    // Off, or on in the page (accessibility sizes on a phone): one place, one set.
+                    if model.tuner.source == nil || (verticalClass != .compact && !docked) {
+                        device.id(Self.setAnchor)
+                    }
                     // A fixed mark above the section: an id on the section itself moved with the
                     // swap, and the scroll overshot the new section's first line.
                     Color.clear.frame(height: 0).id(Self.sectionAnchor)
@@ -145,7 +162,15 @@ struct ReceiverView: View {
             // up under the set. Off, the set's bar sits right above the section already.
             .onChange(of: part) {
                 guard model.tuner.source != nil else { return }
-                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.sectionAnchor, anchor: .top) }
+                // In the page, the set's own bar was tapped: keep the set in view, section under it.
+                let target = docked ? Self.sectionAnchor : Self.setAnchor
+                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(target, anchor: .top) }
+            }
+            // A channel tuned from the list far down the page: bring the set (screen, Pause,
+            // Power) into view, as the pinned set is at standard sizes.
+            .onChange(of: model.tuner.source == nil) { _, isOff in
+                guard !isOff, !docked, verticalClass != .compact else { return }
+                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.setAnchor, anchor: .top) }
             }
         }
     }
@@ -159,14 +184,18 @@ struct ReceiverView: View {
         func figure(_ i: Int) -> some View {
             Figure(label: items[i].0, value: items[i].1).accessibilityIdentifier("figure-\(items[i].0)")
         }
-        // One row while the four fit; two rows of two at large type.
+        // One row while the four fit; two rows of two at large type; one column when even two do
+        // not fit, so a label never breaks inside a word ("TELE- / VI- / SION").
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(0..<items.count, id: \.self) { figure($0).fixedSize() }
             }
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
-                GridRow { figure(0); figure(1) }
-                GridRow { figure(2); figure(3) }
+                GridRow { figure(0).fixedSize(); figure(1).fixedSize() }
+                GridRow { figure(2).fixedSize(); figure(3).fixedSize() }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(0..<items.count, id: \.self) { figure($0) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -183,6 +212,8 @@ private struct LiveSection: View {
     @Environment(\.palette) private var palette
     @AppStorage("kj.extendedAtlas") private var extended = false
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalClass
     @State private var composed: ComposedMap?
     @State private var mapError: String?
     @State private var selected = UserDefaults.standard.string(forKey: "kjregion") ?? "indus"
@@ -201,10 +232,17 @@ private struct LiveSection: View {
 
     private var index: ReceiverIndex? { model.receiver.index }
 
+    /// iPad: the map beside a 400 pt list. At accessibility text sizes that column breaks the
+    /// region's name mid-word, so the list goes under the map as on a phone. A large iPhone on
+    /// its side is regular width too, but its page shares the screen with the set.
+    private var sideBySide: Bool {
+        sizeClass == .regular && verticalClass != .compact && !typeSize.isAccessibilitySize
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             Group {
-                if sizeClass == .regular {
+                if sideBySide {
                     // iPad: the map beside the region's channels, so the list starts at the top of the
                     // page instead of under a full-width map (design review, 2026-10-07).
                     HStack(alignment: .top, spacing: 40) {
@@ -220,7 +258,7 @@ private struct LiveSection: View {
             }
             // A region tapped on a phone: its name and its channels come up whole under the set.
             .onChange(of: taps) {
-                guard sizeClass != .regular else { return }
+                guard !sideBySide else { return }
                 withAnimation(.kj) { proxy.scrollTo(Self.regionAnchor, anchor: .top) }
             }
         }
@@ -301,29 +339,34 @@ private struct LiveSection: View {
                     }
                 }
             }
-            .scrollClipDisabled()
+            // Unclipped, chips run to the screen's edge; beside the list they would run over it.
+            .scrollClipDisabled(!sideBySide)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Regions")
             .onChange(of: selected) { _, id in withAnimation(.kj) { reader.scrollTo(id, anchor: .center) } }
             .onChange(of: composed?.regions.count) { reader.scrollTo(selected, anchor: .center) }
         }
-        .frame(height: 44)
+        // At least 44, never exactly: chips grow with the text, and a fixed height with clipping
+        // off drew them over the region's list.
+        .frame(minHeight: 44)
     }
 
     /// Chooses a region and tunes it, from the map or the strip: the map is a dial (Radio Garden's
     /// lesson). The region on the set moves to its next channel; another region starts on one of
     /// its channels of the Surf medium, drawn at random as Surf draws.
     private func choose(_ id: String) {
-        taps += 1
-        tune(region: id)
-        guard id != selected else { return }
-        selected = id
-    }
-
-    private func tune(region id: String) {
+        // Off at accessibility sizes, a tap that turns the set on is followed by ReceiverView
+        // bringing the set into view; scrolling to the list first moved the page down and back
+        // up. The list scroll waits, and runs only if no channel came on (a region with cameras
+        // only, or a list that did not load).
+        let turningOn = model.tuner.source == nil && typeSize.isAccessibilitySize && verticalClass != .compact
+        if !turningOn { taps += 1 }
         Task {
             await model.tuner.selectRegion(id, allowSelection: { model.tab == .receiver })
+            if turningOn && model.tuner.source == nil { taps += 1 }
         }
+        guard id != selected else { return }
+        selected = id
     }
 
     // MARK: The region
@@ -354,7 +397,12 @@ private struct LiveSection: View {
         VStack(alignment: .leading, spacing: 12) {
             HouseRule()
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                // At accessibility sizes the native name takes its own line: beside it, the
+                // English name had half the width and broke mid-word ("JAZI- / RAT AL-").
+                let nameLayout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+                nameLayout {
                     Text(regionLabel).kjDisplay(KJType.headline, tracking: -0.04).lineLimit(2)
                         .accessibilityAddTraits(.isHeader)
                     // Native script is never letter-spaced: tracking breaks the joins.

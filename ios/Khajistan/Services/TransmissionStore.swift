@@ -317,7 +317,9 @@ final class TransmissionStore {
         await play(air, generation: gen)
     }
 
-    private func play(_ air: OnAir, generation gen: Int) async {
+    /// `handover` is true only when the programme before it on this channel has just ended: the
+    /// sound then comes up as HandoverFade says, and a tune-in keeps the player's own ramp.
+    private func play(_ air: OnAir, generation gen: Int, handover: Bool = false) async {
         guard let playURL = air.programme?.play_url, let route = Transmission.route(for: playURL) else {
             phase = .failed("This programme has no playable source.")
             return
@@ -329,7 +331,9 @@ final class TransmissionStore {
                 await self?.handover()
             }
         }
-        player.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name)
+        player.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
+                      fadeTail: HandoverFade.tail(air), fadeInOver: HandoverFade.fadeIn(air, handover: handover),
+                      endTail: ProgrammeEnd.tail(air))
         phase = .onAir(air)
     }
 
@@ -355,7 +359,7 @@ final class TransmissionStore {
         let gen = beginTune()
         if let next = StationClock.following(current, in: p, at: now) {
             player.state = .tuning
-            await play(next, generation: gen)
+            await play(next, generation: gen, handover: true)
         } else {
             goOffAir(p, channelId: current.channelId, at: now, generation: gen)
         }

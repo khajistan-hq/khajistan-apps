@@ -515,7 +515,8 @@ final class TransmissionStore {
         next.stop()
         next.holdsSound = true
         next.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
-                    listen: Self.dancerMayListen(air, channel: target))
+                    listen: Self.dancerMayListen(air, channel: target), fadeTail: HandoverFade.tail(air),
+                    endTail: ProgrammeEnd.tail(air))
         return PendingSwitch(channel: target, air: air, generation: gen)
     }
 
@@ -602,7 +603,9 @@ final class TransmissionStore {
         await play(air, generation: gen)
     }
 
-    private func play(_ air: OnAir, generation gen: Int) async {
+    /// `handover` is true only when the programme before it on this channel has just ended: the
+    /// sound then comes up as HandoverFade says, and a tune-in keeps the player's own ramp.
+    private func play(_ air: OnAir, generation gen: Int, handover: Bool = false) async {
         #if DEBUG
         // With a schedule file there is no account: the overlay is drawn over no picture.
         // `-kjtransmissionpicture YES` plays the UI tests' own video file (Fixtures/recorded/media)
@@ -629,7 +632,9 @@ final class TransmissionStore {
             }
         }
         player.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
-                      listen: Self.dancerMayListen(air, channel: channelNumber))
+                      listen: Self.dancerMayListen(air, channel: channelNumber),
+                      fadeTail: HandoverFade.tail(air), fadeInOver: HandoverFade.fadeIn(air, handover: handover),
+                      endTail: ProgrammeEnd.tail(air))
         phase = .onAir(air)
         watchSlotEnd(air, generation: gen)
         watchForCue(air, generation: gen)
@@ -706,7 +711,7 @@ final class TransmissionStore {
             }
             if held != nil, incoming.state != .idle { incoming.stop() }
             player.state = .tuning
-            await play(next, generation: gen)
+            await play(next, generation: gen, handover: true)
         } else {
             if held != nil, incoming.state != .idle { incoming.stop() }
             goOffAir(p, channelId: current.channelId, at: now, generation: gen)
@@ -723,7 +728,8 @@ final class TransmissionStore {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, !Task.isCancelled, gen == self.generation else { return }
                 guard self.player.state == .playing, let item = self.player.player.currentItem,
-                      ProgrammeCue.due(duration: item.duration.seconds, at: item.currentTime().seconds) else { continue }
+                      ProgrammeCue.due(duration: ProgrammeEnd.length(duration: item.duration.seconds, tail: ProgrammeEnd.tail(air)),
+                                       at: item.currentTime().seconds) else { continue }
                 await self.cueNext(after: air, in: p, generation: gen)
                 return
             }
@@ -739,8 +745,11 @@ final class TransmissionStore {
         guard behind.state == .idle || behind.cued else { return }
         if behind.state != .idle { behind.stop() }
         behind.holdsSound = true
+        // A cue is only ever the programme after this one: it comes on at a handover.
         behind.attach(url: url, seekTo: next.seekTo, title: nowPlayingTitle(next), subtitle: next.show?.name,
-                      listen: Self.dancerMayListen(next, channel: channelNumber), cue: true)
+                      listen: Self.dancerMayListen(next, channel: channelNumber), cue: true,
+                      fadeTail: HandoverFade.tail(next), fadeInOver: HandoverFade.fadeIn(next, handover: true),
+                      endTail: ProgrammeEnd.tail(next))
         cue = (next, gen)
     }
 
@@ -775,10 +784,26 @@ final class TransmissionStore {
     private func watchSlotEnd(_ air: OnAir, generation gen: Int) {
         slotWatch?.cancel()
         guard let left = StationClock.secondsLeft(in: air, at: Self.now()) else { return }
+        // A soundtrack still in its music at the strip's end (the clock counts each file without
+        // its clean_end, the player plays it to its end, so the strip runs late) fades out over
+        // the last seconds before it: the handover is at the same second either way.
+        // A second past the end, so the clock has the next strip by the time it is asked. Both
+        // waits run to fixed instants, so a watch that wakes late (the app was suspended) still
+        // hands over at once, as it did with one wait.
+        let due = Double(left + 1)
+        let lead = min(HandoverFade.outSeconds, due)
+        let handoverAt = ContinuousClock.now + .seconds(due)
         slotWatch = Task { [weak self] in
-            // A second past the end, so the clock has the next strip by the time it is asked.
-            try? await Task.sleep(for: .seconds(left + 1))
+            try? await Task.sleep(until: handoverAt - .seconds(lead))
             guard let self, !Task.isCancelled, gen == self.generation,
+                  case .onAir(let fading) = self.phase, fading.slot == air.slot, fading.date == air.date else { return }
+            if HandoverFade.tail(fading) != nil, self.player.state == .playing {
+                // A watch that woke late fades over what is left, not the whole lead.
+                let remaining = (handoverAt - ContinuousClock.now) / .seconds(1)
+                self.player.fadeToHandover(over: max(0.05, min(lead, remaining)))
+            }
+            try? await Task.sleep(until: handoverAt)
+            guard !Task.isCancelled, gen == self.generation,
                   case .onAir(let current) = self.phase, current.slot == air.slot, current.date == air.date else { return }
             // A task of its own: the handover replaces this watch, and a cancelled task cannot
             // finish the network calls tuning makes.

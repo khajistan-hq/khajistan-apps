@@ -7346,6 +7346,11 @@ func crossingIsTakenWhereTheClockHasMovedOn() throws {
     try expect(StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 7, 0, 5)))
     // Off air after it: no.
     try expect(!StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 8, 0, 5)))
+    // A strip's end, a second either side: the 23:00 strip (one programme) into the next day's
+    // 00:00 strip.
+    let lateNight = try require(StationClock.onAir(p, channel: 1, at: pkt(2026, 10, 10, 23, 30, 0)))
+    try expect(!StationClock.crossingTaken(p, from: lateNight, at: pkt(2026, 10, 10, 23, 59, 59)))
+    try expect(StationClock.crossingTaken(p, from: lateNight, at: pkt(2026, 10, 11, 0, 0, 0)))
     // Mid-roster: always.
     let first = try require(StationClock.onAir(p, channel: 1, at: pkt(2026, 10, 10, 6, 5, 0)))
     try expectEqual(first.rosterIndex, 0)

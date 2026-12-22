@@ -250,7 +250,9 @@ final class PlayerController {
                     self.crossDecided = true
                     // Down to nothing where the music ends.
                     let left = max(0.05, music - time.seconds)
-                    if self.mayCross?() ?? true {
+                    // Not under a fade to the handover already running (the strip's-end watch
+                    // decided it would not cross): that fade and the handover stand.
+                    if !self.fadingOut, self.mayCross?() ?? true {
                         self.endedEarly = true
                         self.letGo(over: left)
                         self.onEnded?()

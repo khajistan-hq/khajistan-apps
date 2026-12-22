@@ -79,11 +79,12 @@ struct FadeHarness {
         let quarter = next.player.volume
         try? await Task.sleep(for: .milliseconds(1000))
         let rising = next.player.volume
-        try? await Task.sleep(for: .milliseconds(2400))
+        // Full by 5 s: the ramp's own 1/60 s steps overrun on a loaded simulator (0.97 at 4.4 s).
+        try? await Task.sleep(for: .milliseconds(3000))
         let risen = next.player.volume
         report(quarter > 0.19 && quarter < 0.33 && rising > 0.4 && rising < 0.6,
                "a handover fades in over 4 s in a straight line (volume \(quarter) at 1 s, \(rising) at 2 s)")
-        report(risen > 0.99, "and is full by 4.4 s (volume \(risen))")
+        report(risen > 0.99, "and is full by 5 s (volume \(risen))")
         next.stop()
 
         #if os(tvOS)
@@ -281,6 +282,21 @@ struct FadeHarness {
         let afterStripFade = await volume(refused, at: 172.8)
         report(afterStripFade < 0.01, "a refused crossing leaves the strip's fade running (volume \(afterStripFade) at 172.8 s)")
         refused.stop()
+
+        // A crossing point reached under the strip's-end fade (the watch read the clock a second
+        // early) does not cross: that fade and the handover stand.
+        let underFade = PlayerController()
+        var crossedUnderFade = false
+        underFade.mayCross = { true }
+        underFade.onEnded = { crossedUnderFade = true }
+        underFade.attach(url: tone, seekTo: 166, title: "under the strip fade", subtitle: nil, isLive: false, endTail: 5, cross: 4)
+        await started(underFade, "under the strip fade")
+        _ = await volume(underFade, at: 169.5)
+        underFade.fadeToHandover(over: 3)
+        let underEnd = await volume(underFade, at: 172.8)
+        report(!crossedUnderFade && !underFade.releasing && underEnd < 0.01,
+               "a crossing under the strip's fade is not taken (crossed: \(crossedUnderFade), volume \(underEnd) at 172.8 s)")
+        underFade.stop()
         #endif
 
         // A file that reaches its handover with nobody listening yet (tuned behind, before the

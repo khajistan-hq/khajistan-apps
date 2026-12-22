@@ -7498,7 +7498,55 @@ func programmeHandsOverAtItsCleanEnd() throws {
     try expect(!ProgrammeCue.due(duration: ProgrammeEnd.length(duration: 200, tail: 20), at: 145))
 }
 
+/// The strip's-end watch leaves a marked soundtrack to its own crossing only where that crossing
+/// will happen in time: never for a file too short to cross, and not within half a second of the
+/// handover, where the 4 Hz crossing tick can come after it. Figures written here.
+func stripWatchLeavesOnlyACrossingThatWillHappen() throws {
+    // A 200 s file, 20 s of dead air, a 4 s crossfade: the crossing point is 176 s.
+    try expect(HandoverFade.crossesBefore(at: 172.6, duration: 200, tail: 20, cross: 4, within: 4), "3.4 s to go of 4")
+    try expect(HandoverFade.crossesBefore(at: 177, duration: 200, tail: 20, cross: 4, within: 4), "already past it")
+    // Within half a second of the handover it might cross too late: the watch fades it.
+    try expect(!HandoverFade.crossesBefore(at: 172.2, duration: 200, tail: 20, cross: 4, within: 4), "3.8 s to go of 4")
+    try expect(!HandoverFade.crossesBefore(at: 170, duration: 200, tail: 20, cross: 4, within: 4))
+    // Music no longer than the crossfade never crosses (the player's own `music > cross`), so the
+    // watch fades it.
+    try expect(!HandoverFade.crossesBefore(at: 1, duration: 200, tail: 197, cross: 4, within: 4), "3 s of music, 4 s crossfade")
+    try expect(!HandoverFade.crossesBefore(at: 1, duration: 200, tail: 196, cross: 4, within: 4), "music equal to the crossfade")
+    // A length not yet known: the watch fades it.
+    try expect(!HandoverFade.crossesBefore(at: 100, duration: .nan, tail: 20, cross: 4, within: 4))
+}
+
+/// Whether a crossing will be taken is read off the clock at the crossing, not when it is asked:
+/// the strip's-end watch asks about 4 s ahead, when a strip's last programme is still on the
+/// clock, and the crossing at the strip's end is then taken (the site's crossfadeHandover).
+func crossingIsTakenWhereTheClockHasMovedOn() throws {
+    let p = try syntheticSchedule()
+    // 06:00 strip, roster 600 + 270 + 300 s: its last entry runs 870 to 1170 s in.
+    let last = try require(StationClock.onAir(p, channel: 1, at: pkt(2026, 10, 10, 6, 14, 40)))
+    try expectEqual(last.rosterIndex, 2)
+    // While the clock still has it, no: handing over would start the strip again.
+    try expect(!StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 6, 19, 0)))
+    // Asked at the same moment about a crossing 40 s later, when the clock is on the next
+    // programme: yes. Asking "now" instead says no and fades a crossing that will happen.
+    try expect(StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 6, 19, 40)))
+    // At the next strip: yes.
+    try expect(StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 7, 0, 5)))
+    // Off air after it: no.
+    try expect(!StationClock.crossingTaken(p, from: last, at: pkt(2026, 10, 10, 8, 0, 5)))
+    // A strip's end, a second either side: the 23:00 strip (one programme) into the next day's
+    // 00:00 strip.
+    let lateNight = try require(StationClock.onAir(p, channel: 1, at: pkt(2026, 10, 10, 23, 30, 0)))
+    try expect(!StationClock.crossingTaken(p, from: lateNight, at: pkt(2026, 10, 10, 23, 59, 59)))
+    try expect(StationClock.crossingTaken(p, from: lateNight, at: pkt(2026, 10, 11, 0, 0, 0)))
+    // Mid-roster: always.
+    let first = try require(StationClock.onAir(p, channel: 1, at: pkt(2026, 10, 10, 6, 5, 0)))
+    try expectEqual(first.rosterIndex, 0)
+    try expect(StationClock.crossingTaken(p, from: first, at: pkt(2026, 10, 10, 6, 5, 0)))
+}
+
 let tests: [(String, () throws -> Void)] = [
+    ("A crossing is taken where the clock has moved on", crossingIsTakenWhereTheClockHasMovedOn),
+    ("The strip watch leaves only a crossing that will happen", stripWatchLeavesOnlyACrossingThatWillHappen),
     ("A programme hands over at its clean_end", programmeHandsOverAtItsCleanEnd),
     ("Handover fade: only the soundtracks, keyed on the handover", handoverFadeOnlyOnTheSoundtracks),
     ("Pics/Vids held to videos drops every photo", pnvVideosOnlyDropsEveryPhoto),

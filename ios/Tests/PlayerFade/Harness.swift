@@ -164,6 +164,23 @@ struct FadeHarness {
         quick.stop()
         #endif
 
+        // The handover at clean_end (ProgrammeEnd): a file whose last 5 s are dead air ends at
+        // 175 s, faded out by then, and its own end at 180 s is not a second handover.
+        let early = PlayerController()
+        var ends: [Double] = []
+        early.onEnded = { ends.append(early.player.currentTime().seconds) }
+        early.attach(url: tone, seekTo: 168, title: "early", subtitle: nil, isLive: false, fadeTail: 5, endTail: 5)
+        await started(early, "clean end")
+        _ = await wait(10, { !ends.isEmpty })
+        let quietAtEnd = early.player.volume
+        _ = await volume(early, at: 179.5)
+        try? await Task.sleep(for: .milliseconds(1500))   // past the file's own end
+        let at = ends.first ?? -1
+        report(at >= 174.9 && at < 175.6, "a file hands over at its clean_end (at \(at) s of 180)")
+        report(quietAtEnd < 0.01, "silent by then (volume \(quietAtEnd))")
+        report(ends.count == 1, "and its own end is not a second handover (\(ends.count) handovers)")
+        early.stop()
+
         let tuned = PlayerController()
         tuned.attach(url: tone, seekTo: 30, title: "tune-in", subtitle: nil, isLive: false, fadeTail: 0)
         await started(tuned, "tune-in")

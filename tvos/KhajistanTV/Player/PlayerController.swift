@@ -50,6 +50,9 @@ final class PlayerController {
     private static let rampIn = 0.5
     /// Set once that fade-out has begun: no fade-in brings the sound back up after it.
     @ObservationIgnored private var fadingOut = false
+    /// Set once the file reached its handover before its end (ProgrammeEnd): its own end, still
+    /// to come, is not a second handover.
+    @ObservationIgnored private var endedEarly = false
     @ObservationIgnored private var tailObserver: Any?
     /// Where a part-way join's seek landed, until the picture has moved on from it.
     @ObservationIgnored private var landedAt: Double?
@@ -76,7 +79,7 @@ final class PlayerController {
     private static let retuneSpacing: Duration = .seconds(60)
 
     private struct Tuned {
-        let url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool, listen: Bool, live: Bool, fadeTail: Double?
+        let url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool, listen: Bool, live: Bool, fadeTail: Double?, endTail: Double?
         let at = ContinuousClock.now
     }
     /// The address of the last signal started, as its item's asset holds it: tells this
@@ -104,13 +107,15 @@ final class PlayerController {
     /// `cue` loads the signal paused at `seekTo` and waits for `go()`; it is never a live radio.
     /// `fadeTail` fades the sound out before the file's last `fadeTail` seconds of dead air, and
     /// `fadeInOver` sets how long the sound takes to come up (HandoverFade); nil is 0.5 s.
+    /// `endTail` ends the file that many seconds before its end (ProgrammeEnd): `onEnded` then.
     func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, isLive: Bool = true, listen: Bool = false, live: Bool = false, cue: Bool = false,
-                fadeTail: Double? = nil, fadeInOver: Double? = nil) {
+                fadeTail: Double? = nil, fadeInOver: Double? = nil, endTail: Double? = nil) {
         cued = cue
         cueReady = false
-        tuned = Tuned(url: url, seekTo: seekTo, title: title, subtitle: subtitle, isLive: isLive, listen: listen, live: live, fadeTail: fadeTail)
+        tuned = Tuned(url: url, seekTo: seekTo, title: title, subtitle: subtitle, isLive: isLive, listen: listen, live: live, fadeTail: fadeTail, endTail: endTail)
         fadeInSeconds = fadeInOver ?? Self.rampIn
         fadingOut = false
+        endedEarly = false
         retunedAt = nil
         retunePending = false
         // A stored programme or clip on the database's storage plays by the route that answers.
@@ -178,7 +183,7 @@ final class PlayerController {
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, gen == self.generation else { return }
+                guard let self, gen == self.generation, !self.endedEarly else { return }
                 self.onEnded?()
             }
         }
@@ -199,18 +204,25 @@ final class PlayerController {
         player.volume = 0
         fadeInPending = true
         player.replaceCurrentItem(with: item)
-        if let fadeTail { watchTail(fadeTail, generation: gen) }
+        if fadeTail != nil || endTail != nil { watchTail(fade: fadeTail, end: endTail, generation: gen) }
         if start == nil && !cue { player.play() }
     }
 
-    /// Four times a second, from the item's own clock: once the file is `HandoverFade.outSeconds`
+    /// Four times a second, from the item's own clock. At the handover `end` seconds before the
+    /// file's end, `onEnded` (ProgrammeEnd); before it, once the file is `HandoverFade.outSeconds`
     /// from the end of its music, the sound goes down to nothing by then. Ramped, so the coarse
     /// tick is not heard as steps.
-    private func watchTail(_ tail: Double, generation gen: Int) {
+    private func watchTail(fade: Double?, end: Double?, generation gen: Int) {
         tailObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
             Task { @MainActor in
-                guard let self, gen == self.generation, let item = self.player.currentItem,
-                      let left = HandoverFade.outRamp(at: time.seconds, duration: item.duration.seconds, tail: tail) else { return }
+                guard let self, gen == self.generation, let item = self.player.currentItem else { return }
+                let duration = item.duration.seconds
+                if let end, !self.endedEarly, ProgrammeEnd.reached(at: time.seconds, duration: duration, tail: end) {
+                    self.endedEarly = true
+                    self.onEnded?()
+                    return
+                }
+                guard let fade, let left = HandoverFade.outRamp(at: time.seconds, duration: duration, tail: fade) else { return }
                 // Once begun, it is started again only if a Pause cut it short (the PiP window's
                 // own Pause cancels the ramp and its Play cannot lift the sound): the rest of the
                 // way down from where it stopped.
@@ -269,7 +281,7 @@ final class PlayerController {
             // Stamped again here: a retune counts the time since the programme came on, not since
             // it was cued, or it would land up to `ProgrammeCue.lead` seconds ahead.
             tuned = Tuned(url: t.url, seekTo: t.seekTo, title: t.title, subtitle: t.subtitle,
-                          isLive: t.isLive, listen: t.listen, live: t.live, fadeTail: t.fadeTail)
+                          isLive: t.isLive, listen: t.listen, live: t.live, fadeTail: t.fadeTail, endTail: t.endTail)
         }
         startTimeout(generation)
         player.play()
@@ -720,7 +732,7 @@ final class PlayerController {
             let elapsed = (ContinuousClock.now - tuned.at) / .seconds(1)
             let seekTo = tuned.isLive ? tuned.seekTo.map { $0 + elapsed } : (position.isFinite && position > 0 ? position : tuned.seekTo)
             self.attach(url: tuned.url, seekTo: seekTo, title: tuned.title, subtitle: tuned.subtitle,
-                        isLive: tuned.isLive, listen: tuned.listen, live: tuned.live, fadeTail: tuned.fadeTail)
+                        isLive: tuned.isLive, listen: tuned.listen, live: tuned.live, fadeTail: tuned.fadeTail, endTail: tuned.endTail)
             self.retunedAt = .now
             // The clock keeps the first tuning's start, so a later retune lands live too.
             self.tuned = tuned

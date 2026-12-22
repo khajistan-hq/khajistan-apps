@@ -515,7 +515,8 @@ final class TransmissionStore {
         next.stop()
         next.holdsSound = true
         next.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
-                    listen: Self.dancerMayListen(air, channel: target), fadeTail: HandoverFade.tail(air))
+                    listen: Self.dancerMayListen(air, channel: target), fadeTail: HandoverFade.tail(air),
+                    endTail: ProgrammeEnd.tail(air))
         return PendingSwitch(channel: target, air: air, generation: gen)
     }
 
@@ -632,7 +633,8 @@ final class TransmissionStore {
         }
         player.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
                       listen: Self.dancerMayListen(air, channel: channelNumber),
-                      fadeTail: HandoverFade.tail(air), fadeInOver: HandoverFade.fadeIn(air, handover: handover))
+                      fadeTail: HandoverFade.tail(air), fadeInOver: HandoverFade.fadeIn(air, handover: handover),
+                      endTail: ProgrammeEnd.tail(air))
         phase = .onAir(air)
         watchSlotEnd(air, generation: gen)
         watchForCue(air, generation: gen)
@@ -726,7 +728,8 @@ final class TransmissionStore {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, !Task.isCancelled, gen == self.generation else { return }
                 guard self.player.state == .playing, let item = self.player.player.currentItem,
-                      ProgrammeCue.due(duration: item.duration.seconds, at: item.currentTime().seconds) else { continue }
+                      ProgrammeCue.due(duration: ProgrammeEnd.length(duration: item.duration.seconds, tail: ProgrammeEnd.tail(air)),
+                                       at: item.currentTime().seconds) else { continue }
                 await self.cueNext(after: air, in: p, generation: gen)
                 return
             }
@@ -745,7 +748,8 @@ final class TransmissionStore {
         // A cue is only ever the programme after this one: it comes on at a handover.
         behind.attach(url: url, seekTo: next.seekTo, title: nowPlayingTitle(next), subtitle: next.show?.name,
                       listen: Self.dancerMayListen(next, channel: channelNumber), cue: true,
-                      fadeTail: HandoverFade.tail(next), fadeInOver: HandoverFade.fadeIn(next, handover: true))
+                      fadeTail: HandoverFade.tail(next), fadeInOver: HandoverFade.fadeIn(next, handover: true),
+                      endTail: ProgrammeEnd.tail(next))
         cue = (next, gen)
     }
 

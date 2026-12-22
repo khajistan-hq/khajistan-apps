@@ -1173,6 +1173,30 @@ struct GuideCell: Equatable, Sendable {
     }
 }
 
+/// Where a programme's file hands over: `clean_end` seconds before its end, the tail the site's
+/// receiver never plays (open-frequencies.js, video.html) and the clock never counts
+/// (`runSeconds`). Every show, as on the site: a soundtrack's closing silence (owner, 2026-12-21,
+/// "Fix the apps": 120 of 654 soundtracks end in up to 29.5 s of it) and an uploader's closing
+/// slide alike. An app that played to the file's end ran that much behind the clock.
+enum ProgrammeEnd {
+    /// The seconds of tail not played, or nil when the file plays to its end.
+    static func tail(_ air: OnAir) -> Double? {
+        guard let tail = air.programme?.clean_end, tail > 0 else { return nil }
+        return tail
+    }
+
+    /// True once `t` has reached the handover of a file `duration` long. A length not yet known
+    /// never ends early: the file's own end still hands over.
+    static func reached(at t: Double, duration: Double, tail: Double) -> Bool {
+        duration.isFinite && duration > 0 && t.isFinite && t >= duration - tail
+    }
+
+    /// The file's running length up to its handover, for anything timed off its end.
+    static func length(duration: Double, tail: Double?) -> Double {
+        duration - (tail ?? 0)
+    }
+}
+
 /// The fade at a handover on the Lost Lollywood Soundtracks (owner, 2026-12-21: "i need fade
 /// between the files playing on the lollywood soundtracks channel on the transmission so they
 /// dont abruptly stop before a new track starts"). The website's attachHandoverFade (archive

@@ -7248,7 +7248,42 @@ func handoverFadeOnlyOnTheSoundtracks() throws {
     try expectEqual(HandoverFade.outRamp(at: 0, duration: 0, tail: 0), nil)
 }
 
+/// A programme hands over at its clean_end, as the site's receiver does and as the station clock
+/// counts it (owner, 2026-12-21: "Fix the apps"): 120 of the 654 soundtracks end in up to 29.5 s
+/// of silence, and an app that played to the file's end put that dead air between two tracks.
+/// Figures written here, not read from ProgrammeEnd.
+func programmeHandsOverAtItsCleanEnd() throws {
+    func air(_ show: String, cleanEnd: Double?) -> OnAir {
+        let p = Programming.Programme(id: "p", title: "p", seconds: 200, nominal_minutes: nil, clean_start: nil,
+                                      clean_end: cleanEnd, show: show, channel: 1, play_url: nil, audio_only: nil,
+                                      custodian: nil, transfer: nil, work_kind: nil, country: nil, description: nil,
+                                      subtitle_url: nil)
+        return OnAir(channelId: "c", date: "2026-12-21",
+                     slot: Programming.Slot(start: "00:00", start_minute: 0, minutes: 1440, show: show, programmes: [0]),
+                     rosterIndex: 0, show: Programming.Show(slug: show, name: show, line: nil, channel: "c"),
+                     programmeId: p.id, programme: p, into: 0, seekTo: 0, startLabel: "00:00", endLabel: "24:00")
+    }
+    // Every show, as on the site: a soundtrack's silence and an uploader's closing slide alike.
+    try expectEqual(ProgrammeEnd.tail(air("lollywood-soundtracks", cleanEnd: 20)), 20)
+    try expectEqual(ProgrammeEnd.tail(air("mujra-masti", cleanEnd: 7.5)), 7.5)
+    // No clean_end, or zero: the file plays to its end.
+    try expectEqual(ProgrammeEnd.tail(air("lollywood-soundtracks", cleanEnd: nil)), nil)
+    try expectEqual(ProgrammeEnd.tail(air("lollywood-soundtracks", cleanEnd: 0)), nil)
+    // A 200 s file with 20 s of dead air hands over at 180, not 200.
+    try expect(!ProgrammeEnd.reached(at: 179.9, duration: 200, tail: 20))
+    try expect(ProgrammeEnd.reached(at: 180, duration: 200, tail: 20))
+    try expect(ProgrammeEnd.reached(at: 190, duration: 200, tail: 20))
+    try expect(!ProgrammeEnd.reached(at: 190, duration: .nan, tail: 20), "a length not yet known never ends early")
+    try expect(!ProgrammeEnd.reached(at: 0, duration: 0, tail: 20))
+    // The Apple TV cues the next programme 30 s before the handover, not before the file's end.
+    try expectEqual(ProgrammeEnd.length(duration: 200, tail: 20), 180)
+    try expectEqual(ProgrammeEnd.length(duration: 200, tail: nil), 200)
+    try expect(ProgrammeCue.due(duration: ProgrammeEnd.length(duration: 200, tail: 20), at: 155))
+    try expect(!ProgrammeCue.due(duration: ProgrammeEnd.length(duration: 200, tail: 20), at: 145))
+}
+
 let tests: [(String, () throws -> Void)] = [
+    ("A programme hands over at its clean_end", programmeHandsOverAtItsCleanEnd),
     ("Handover fade: only the soundtracks, keyed on the handover", handoverFadeOnlyOnTheSoundtracks),
     ("Pics/Vids held to videos drops every photo", pnvVideosOnlyDropsEveryPhoto),
     ("programmeDecodesRomanTitleAndYear", programmeDecodesRomanTitleAndYear),

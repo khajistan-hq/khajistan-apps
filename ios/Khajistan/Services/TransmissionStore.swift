@@ -332,7 +332,8 @@ final class TransmissionStore {
             }
         }
         player.attach(url: url, seekTo: air.seekTo, title: nowPlayingTitle(air), subtitle: air.show?.name,
-                      fadeTail: HandoverFade.tail(air), fadeInOver: HandoverFade.fadeIn(air, handover: handover))
+                      fadeTail: HandoverFade.tail(air), fadeInOver: HandoverFade.fadeIn(air, handover: handover),
+                      endTail: ProgrammeEnd.tail(air))
         phase = .onAir(air)
     }
 

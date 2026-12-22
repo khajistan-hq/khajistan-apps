@@ -31,7 +31,7 @@ struct ReadingTitleView: View {
                     header
                     if held { rightsBanner }
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 28) {
-                        ForEach(title.issues) { issue in
+                        ForEach(title.issues, id: \.key) { issue in
                             issueCard(issue)
                         }
                     }

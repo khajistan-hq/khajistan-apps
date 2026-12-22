@@ -1248,6 +1248,21 @@ enum HandoverFade {
         handover && fades(air) ? seconds(air) : nil
     }
 
+    /// How close to a handover a crossing is still trusted to come first: the crossing fires from a
+    /// 4 Hz tick and a hop to the main actor, up to about 0.3 s after its point.
+    static let crossingMargin = 0.5
+
+    /// Whether a file `duration` long, at `t`, whose music ends `tail` seconds before its end,
+    /// reaches its crossing point `cross` seconds before that within `seconds` (or is past it),
+    /// with `crossingMargin` to spare. False for a file too short to cross (the player crosses
+    /// only where the music is longer than the crossfade) and for a length not yet known.
+    static func crossesBefore(at t: Double, duration: Double, tail: Double, cross: Double, within seconds: Double) -> Bool {
+        guard duration.isFinite, t.isFinite else { return false }
+        let crossAt = duration - tail - cross
+        guard crossAt > 0 else { return false }
+        return crossAt - t <= seconds - crossingMargin
+    }
+
     /// At `t` seconds into a file `duration` long whose music ends `tail` seconds before its end:
     /// nil before the fade-out of `seconds`, else the seconds left to bring the sound to nothing
     /// over (0 once the music has ended). A length not yet known never fades.

@@ -807,9 +807,8 @@ final class TransmissionStore {
     /// Whether the file on screen reaches its crossing point within `seconds` (or is past it).
     private func crossesBefore(_ air: OnAir, within seconds: Double) -> Bool {
         guard let cross = HandoverFade.crossfade(air), let item = player.player.currentItem else { return false }
-        let crossAt = item.duration.seconds - (ProgrammeEnd.tail(air) ?? 0) - cross
-        let left = crossAt - item.currentTime().seconds
-        return left.isFinite && left <= seconds
+        return HandoverFade.crossesBefore(at: item.currentTime().seconds, duration: item.duration.seconds,
+                                          tail: ProgrammeEnd.tail(air) ?? 0, cross: cross, within: seconds)
     }
 
     /// A channel change ends a file still playing out its crossfade at once, before the fade-out

@@ -7311,7 +7311,26 @@ func programmeHandsOverAtItsCleanEnd() throws {
     try expect(!ProgrammeCue.due(duration: ProgrammeEnd.length(duration: 200, tail: 20), at: 145))
 }
 
+/// The strip's-end watch leaves a marked soundtrack to its own crossing only where that crossing
+/// will happen in time: never for a file too short to cross, and not within half a second of the
+/// handover, where the 4 Hz crossing tick can come after it. Figures written here.
+func stripWatchLeavesOnlyACrossingThatWillHappen() throws {
+    // A 200 s file, 20 s of dead air, a 4 s crossfade: the crossing point is 176 s.
+    try expect(HandoverFade.crossesBefore(at: 172.6, duration: 200, tail: 20, cross: 4, within: 4), "3.4 s to go of 4")
+    try expect(HandoverFade.crossesBefore(at: 177, duration: 200, tail: 20, cross: 4, within: 4), "already past it")
+    // Within half a second of the handover it might cross too late: the watch fades it.
+    try expect(!HandoverFade.crossesBefore(at: 172.2, duration: 200, tail: 20, cross: 4, within: 4), "3.8 s to go of 4")
+    try expect(!HandoverFade.crossesBefore(at: 170, duration: 200, tail: 20, cross: 4, within: 4))
+    // Music no longer than the crossfade never crosses (the player's own `music > cross`), so the
+    // watch fades it.
+    try expect(!HandoverFade.crossesBefore(at: 1, duration: 200, tail: 197, cross: 4, within: 4), "3 s of music, 4 s crossfade")
+    try expect(!HandoverFade.crossesBefore(at: 1, duration: 200, tail: 196, cross: 4, within: 4), "music equal to the crossfade")
+    // A length not yet known: the watch fades it.
+    try expect(!HandoverFade.crossesBefore(at: 100, duration: .nan, tail: 20, cross: 4, within: 4))
+}
+
 let tests: [(String, () throws -> Void)] = [
+    ("The strip watch leaves only a crossing that will happen", stripWatchLeavesOnlyACrossingThatWillHappen),
     ("A programme hands over at its clean_end", programmeHandsOverAtItsCleanEnd),
     ("Handover fade: only the soundtracks, keyed on the handover", handoverFadeOnlyOnTheSoundtracks),
     ("Pics/Vids held to videos drops every photo", pnvVideosOnlyDropsEveryPhoto),

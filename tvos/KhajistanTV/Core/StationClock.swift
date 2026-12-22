@@ -1175,6 +1175,18 @@ struct GuideCell: Equatable, Sendable {
     }
 }
 
+extension StationClock {
+    /// Whether a crossing from `air` at `date` is taken, as the site's crossfadeHandover decides:
+    /// always mid-roster; at the roster's last entry only if the clock then has a different
+    /// programme on air, since handing over to the same one would start the strip again. Asked
+    /// for the moment of the crossing, not the moment of asking.
+    static func crossingTaken(_ p: Programming, from air: OnAir, at date: Date) -> Bool {
+        if air.rosterIndex < air.slot.programmes.count - 1 { return true }
+        guard let on = onAir(p, channelId: air.channelId, at: date) else { return false }
+        return on.programmeId != air.programmeId
+    }
+}
+
 /// Where a programme's file hands over: `clean_end` seconds before its end, the tail the site's
 /// receiver never plays (open-frequencies.js, video.html) and the clock never counts
 /// (`runSeconds`). Every show, as on the site: a soundtrack's closing silence (owner, 2026-12-21,
@@ -1246,6 +1258,21 @@ enum HandoverFade {
     /// position never fired.
     static func fadeIn(_ air: OnAir, handover: Bool) -> Double? {
         handover && fades(air) ? seconds(air) : nil
+    }
+
+    /// How close to a handover a crossing is still trusted to come first: the crossing fires from a
+    /// 4 Hz tick and a hop to the main actor, up to about 0.3 s after its point.
+    static let crossingMargin = 0.5
+
+    /// Whether a file `duration` long, at `t`, whose music ends `tail` seconds before its end,
+    /// reaches its crossing point `cross` seconds before that within `seconds` (or is past it),
+    /// with `crossingMargin` to spare. False for a file too short to cross (the player crosses
+    /// only where the music is longer than the crossfade) and for a length not yet known.
+    static func crossesBefore(at t: Double, duration: Double, tail: Double, cross: Double, within seconds: Double) -> Bool {
+        guard duration.isFinite, t.isFinite else { return false }
+        let crossAt = duration - tail - cross
+        guard crossAt > 0 else { return false }
+        return crossAt - t <= seconds - crossingMargin
     }
 
     /// At `t` seconds into a file `duration` long whose music ends `tail` seconds before its end:

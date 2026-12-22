@@ -397,9 +397,7 @@ final class TransmissionStore {
     /// and hands over at its end, as the site's crossfadeHandover does.
     private func crossesNow() -> Bool {
         guard case .onAir(let air) = phase, let p = programming else { return false }
-        if air.rosterIndex < air.slot.programmes.count - 1 { return true }
-        guard let on = StationClock.onAir(p, channelId: air.channelId, at: ServerClock.now()) else { return false }
-        return on.programmeId != air.programmeId
+        return StationClock.crossingTaken(p, from: air, at: ServerClock.now())
     }
 
     // MARK: - Off air

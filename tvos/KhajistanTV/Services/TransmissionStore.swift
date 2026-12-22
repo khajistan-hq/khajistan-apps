@@ -712,8 +712,12 @@ final class TransmissionStore {
                 return
             }
             if held != nil, incoming.state != .idle { incoming.stop() }
-            // A crossfade: the file on screen plays on under the next, which starts on the other player.
-            if player.releasing { swapLettingGo() }
+            // A crossfade: the file on screen plays on under the next, which starts on the other
+            // player. Whatever that one holds (a channel change tuning behind, still silent) goes.
+            if player.releasing {
+                if incoming.state != .idle { incoming.stop() }
+                swapLettingGo()
+            }
             player.state = .tuning
             await play(next, generation: gen, handover: true)
         } else {
@@ -800,6 +804,20 @@ final class TransmissionStore {
         }
     }
 
+    /// Whether the file on screen reaches its crossing point within `seconds` (or is past it).
+    private func crossesBefore(_ air: OnAir, within seconds: Double) -> Bool {
+        guard let cross = HandoverFade.crossfade(air), let item = player.player.currentItem else { return false }
+        let crossAt = item.duration.seconds - (ProgrammeEnd.tail(air) ?? 0) - cross
+        let left = crossAt - item.currentTime().seconds
+        return left.isFinite && left <= seconds
+    }
+
+    /// A channel change ends a file still playing out its crossfade at once, before the fade-out
+    /// of the programme in front.
+    func stopOutgoing() {
+        if incoming.releasing { incoming.stop() }
+    }
+
     /// Sleeps until the slot `air` belongs to has ended, then hands over. A handover, a tune or
     /// a stop in the meantime replaces this watch.
     private func watchSlotEnd(_ air: OnAir, generation gen: Int) {
@@ -817,7 +835,9 @@ final class TransmissionStore {
             try? await Task.sleep(until: handoverAt - .seconds(lead))
             guard let self, !Task.isCancelled, gen == self.generation,
                   case .onAir(let fading) = self.phase, fading.slot == air.slot, fading.date == air.date else { return }
-            if HandoverFade.fades(fading), self.player.state == .playing {
+            // Not a soundtrack whose own crossing point comes first: the crossing fades it.
+            if HandoverFade.fades(fading), self.player.state == .playing,
+               !self.crossesBefore(fading, within: (handoverAt - ContinuousClock.now) / .seconds(1)) {
                 // A watch that woke late fades over what is left, not the whole lead.
                 let remaining = (handoverAt - ContinuousClock.now) / .seconds(1)
                 self.player.fadeToHandover(over: max(0.05, min(lead, remaining)))

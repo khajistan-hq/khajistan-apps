@@ -268,6 +268,21 @@ struct FadeHarness {
         heldCue.stop()
         #endif
 
+        #if os(tvOS)
+        // A crossing refused while the strip's-end fade is already running keeps that fade: it
+        // does not start again from where it has got to and reach the handover still sounding.
+        let refused = PlayerController()
+        refused.mayCross = { false }
+        refused.onEnded = {}
+        refused.attach(url: tone, seekTo: 166, title: "refused under the strip fade", subtitle: nil, isLive: false, endTail: 5, cross: 4)
+        await started(refused, "refused under the strip fade")
+        _ = await volume(refused, at: 169.5)
+        refused.fadeToHandover(over: 3)
+        let afterStripFade = await volume(refused, at: 172.8)
+        report(afterStripFade < 0.01, "a refused crossing leaves the strip's fade running (volume \(afterStripFade) at 172.8 s)")
+        refused.stop()
+        #endif
+
         // A file that reaches its handover with nobody listening yet (tuned behind, before the
         // cut gives it onEnded) hands over as soon as someone is.
         let behind = PlayerController()

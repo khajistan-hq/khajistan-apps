@@ -236,7 +236,9 @@ final class PlayerController {
                         self.endedEarly = true
                         self.letGo(over: left)
                         self.onEnded?()
-                    } else {
+                    } else if !self.fadingOut {
+                        // Refused: fades out alone, unless a fade to the handover is already
+                        // running (the strip's-end watch), which ends sooner.
                         self.fadingOut = true
                         self.fadeInPending = false
                         await self.ramp(to: 0, over: left, linear: true)

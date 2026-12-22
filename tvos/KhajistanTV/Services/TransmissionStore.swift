@@ -834,11 +834,12 @@ final class TransmissionStore {
             try? await Task.sleep(until: handoverAt - .seconds(lead))
             guard let self, !Task.isCancelled, gen == self.generation,
                   case .onAir(let fading) = self.phase, fading.slot == air.slot, fading.date == air.date else { return }
-            // Not a soundtrack whose own crossing point comes first: the crossing fades it.
+            // Not a soundtrack whose own crossing point comes first and will be taken: the crossing
+            // fades it. One the roster end will refuse (crossesNow) fades here like any other.
+            let remaining = (handoverAt - ContinuousClock.now) / .seconds(1)
             if HandoverFade.fades(fading), self.player.state == .playing,
-               !self.crossesBefore(fading, within: (handoverAt - ContinuousClock.now) / .seconds(1)) {
+               !(self.crossesBefore(fading, within: remaining) && self.crossesNow()) {
                 // A watch that woke late fades over what is left, not the whole lead.
-                let remaining = (handoverAt - ContinuousClock.now) / .seconds(1)
                 self.player.fadeToHandover(over: max(0.05, min(lead, remaining)))
             }
             try? await Task.sleep(until: handoverAt)

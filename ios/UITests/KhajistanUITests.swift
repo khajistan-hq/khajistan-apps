@@ -438,6 +438,35 @@ final class KhajistanUITests: XCTestCase {
         waitForExpectations(timeout: 5)
     }
 
+    /// A phone on its side has the set beside the page. The part's first line comes up there too:
+    /// the scroll asked for the set, which is not in that page, so a page read far down stayed down.
+    func testReceiverPartsComeUpWithThePhoneOnItsSide() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("only a phone on its side is this short") }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(skin: "grove", tab: "receiver", extra: ["-kjautoplay", "YES", "-kjtestsignedout", "YES"])
+        let state = app.staticTexts["screenState"]
+        waitFor(state, 40, "the receiver opens")
+        expectation(for: NSPredicate(format: "label != 'Standing by'"), evaluatedWith: state)
+        waitForExpectations(timeout: 40)
+        let page = app.scrollViews["receiverCatalogue"]
+        let map = app.descendants(matching: .any)["receiverMap"]
+        waitFor(map, 40, "Live draws its map")
+        for _ in 0..<3 { page.swipeUp(velocity: .fast) }
+        shot("receiver-side-scrolled", app)
+
+        app.buttons["part-cameras"].tap()
+        let cameras = app.staticTexts["camerasTotal"]
+        waitFor(cameras, 20, "Cameras lists its cameras")
+        // Near the top of the page, not merely somewhere on it.
+        let onTop = NSPredicate { _, _ in
+            cameras.exists && cameras.frame.minY >= page.frame.minY && cameras.frame.maxY < page.frame.minY + 160
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: onTop, object: nil)], timeout: 10), .completed,
+                       "the section starts at the top of the page: \(cameras.frame) in \(page.frame)")
+        shot("receiver-side-cameras", app)
+    }
+
     /// Seven channels, from the Apple TV app's hand-made schedule (one 24-hour strip on each
     /// channel, 2026-11-04 and 05): the station page counts them and carries a card for each,
     /// named from the schedule's `_meta.channels`, down to Channel 7.

@@ -5411,6 +5411,77 @@ func readingIssueOrder() throws {
     try expectEqual(table("t", ["5-abcdef-229", "1-abcdef-3", "x", "3-abcdef-120"]), ["5-abcdef-229", "1-abcdef-3", "x", "3-abcdef-120"])
 }
 
+/// One id past Int's range trapped while the shelf was being built, and every title went with it.
+func readingHugeIssueNumbers() throws {
+    func labels(_ slug: String, _ ids: [String]) -> [String] {
+        let issues = ids.enumerated().map { RRIssue(slug: slug, id: $1, label: $1, pages: 4, index: $0) }
+        return RRIssueOrder.ordered(issues, memberSlugs: [slug]).map(\.label)
+    }
+    let past = "9223372036854775808"   // Int.max + 1
+    let endless = String(repeating: "9", count: 400)   // reads as infinity
+    for big in [past, endless] {
+        for id in ["no\(big)", "1975-01-02-no\(big)", "t1320sh-\(big)", "1320-\(big)"] {
+            try expectEqual(labels("t", [id]), [id])
+        }
+        try expectEqual(labels("tintin-arabic", ["no\(big)", "no0001__\(big)", "no0040"]), ["Year 8 · No. 40", "no\(big)", "no0001__\(big)"])
+    }
+    // The largest that fits is still a number, with no overflow in the year's thousands.
+    try expectEqual(labels("t", ["no9223372036854775807"]), ["No. 9223372036854775807"])
+    try expectEqual(labels("tintin-arabic", ["no9223372036854775807"]), ["Year 8 · No. 9223372036854775807"])
+    // ICU's \d takes Persian digits, which the site's does not and Int() cannot read: the year was
+    // force-unwrapped, and "13\u{06F5}\u{06F7} sh" was dated to the year 621 and put first.
+    try expectEqual(labels("t", ["13\u{06F5}\u{06F7}-01-02"]), ["13\u{06F5}\u{06F7}-01-02"])
+    try expectEqual(labels("t", ["13\u{06F5}\u{06F7} sh", "Jan 1975", "Jan 1973", "Jan 1974", "Jan 1976"]),
+                    ["Jan 1973", "Jan 1974", "Jan 1975", "Jan 1976", "13\u{06F5}\u{06F7} sh"])
+    // A grant's life at the end of Int's range is no life, not an overflow.
+    try expect(RRPageAnswer(status: 200, object: ["ttl": Int.min]).reuseFor == nil)
+}
+
+/// "Continue" and the page marks keep an issue's key, which ends in its position; the catalogue
+/// moves issues. The iPhone needed the whole key to match, so a new issue lost every place after it.
+func readingPlaceFollowsItsIssue() throws {
+    func title(_ issues: [(slug: String, id: String, label: String)]) -> RRTitle {
+        RRTitle(slug: "t", name: "T", native: "", region: "indus", memberSlugs: ["t"], issues: issues.enumerated().map {
+            RRIssue(slug: $1.slug, id: $1.id, label: $1.label, pages: 9, index: $0)
+        })
+    }
+    let before = title([("t", "2", "Two"), ("t", "3", "Three")])
+    let after = title([("t", "1", "One"), ("t", "2", "Two"), ("t", "3", "Three")])
+    try expectEqual(before.issues[0].key, "t|2|0")
+    try expectEqual(after.issue(key: "t|2|0", label: "Two")?.index, 1, "moved from first to second")
+    try expectEqual(after.issue(key: "t|3|1", label: "Three")?.index, 2)
+    try expectEqual(after.issue(key: "t|2|0", label: "2")?.index, 1, "one issue has that id: a renamed label does not lose it")
+    // Two issues share a slug and id: the position and the label must both agree, or it is neither.
+    let twins = title([("t", "", "Red"), ("t", "", "Blue")])
+    try expectEqual(twins.issue(key: "t||1", label: "Blue")?.index, 1)
+    try expect(twins.issue(key: "t||0", label: "Blue") == nil, "the position names the neighbour")
+    try expect(twins.issue(key: "t||5", label: "Blue") == nil)
+    // Gone from the shelf, and what is no key at all.
+    for bad in ["t|9|0", "", "t", "t|2|", "t|2|x"] { try expect(after.issue(key: bad) == nil, bad) }
+}
+
+/// A part served from its own collection has an empty storage id. Ordered by that id its table
+/// could not read it, so Part 1 followed Part 2.
+func readingAbsorbedIssueOrder() throws {
+    func shelf(_ slug: String, _ ids: [String], better: String) throws -> RRTitle {
+        let parent = RRCollection(slug: slug, title: "T", region: "indus", issues: ids.map { RRIssueRow(id: $0, label: nil, pages: 8) })
+        let child = RRCollection(slug: slug + "-" + better, title: "C", region: "indus", issues: [RRIssueRow(id: "", label: nil, pages: 8)])
+        let titles = RRCatalogue.titles(from: [parent, child])
+        try expectEqual(titles.count, 1)
+        return titles[0]
+    }
+    // By a title's table.
+    let parts = try shelf("oak-shikari", ["part-1", "part-2"], better: "part-1")
+    try expectEqual(parts.issues.map(\.label), ["Part 1", "Part 2"])
+    try expectEqual(parts.issues.map(\.slug), ["oak-shikari-part-1", "oak-shikari"])
+    try expectEqual(parts.issues.map(\.id), ["", "part-2"], "its pages still sit at <slug>/<slug>-pNNN")
+    // By the shape of the ids, and by date.
+    let numbers = try shelf("t", ["no0003", "no0001", "no0002"], better: "no0001")
+    try expectEqual(numbers.issues.map(\.label), ["No. 1", "No. 2", "No. 3"])
+    let dated = try shelf("t", ["1975-03-01-no3", "1975-01-01-no1", "1975-02-01-no2"], better: "1975-01-01-no1")
+    try expectEqual(dated.issues.map(\.label), ["1975-01-01 · No. 1", "1975-02-01 · No. 2", "1975-03-01 · No. 3"])
+}
+
 // Each expectation is the site's own function (rrOrderIssues, rrPrettyName, zhvLabel) run on the same input.
 func readingLabels() throws {
     func labels(_ slug: String, _ ids: [String]) -> [String] {
@@ -5720,6 +5791,98 @@ func chatModerationPlan() throws {
     let retried = plan(fetchWorks: true, applied: failed.applied)
     try expectEqual(retried.steps, [.restore(7, [row]), .hide(7)])
     try expectEqual(retried.since, ChatClock.date(t4)!)
+}
+
+/// A chat room's server: two lines, the moderation changes the test sets, and line 8 held back
+/// until `release()`, so a report can land while a poll waits for it.
+final class StubChatProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var states = "[]"
+    nonisolated(unsafe) static var holds = false
+    nonisolated(unsafe) static var held: StubChatProtocol?
+    static let line = { (id: Int) in
+        "{\"id\":\(id),\"room_slug\":\"khajistan\",\"author_id\":\"\(user)\",\"author_handle\":\"a\",\"body\":\"x\",\"kind\":\"text\",\"created_at\":\"2026-12-25T09:00:00Z\"}"
+    }
+    static let user = "00000000-0000-0000-0000-000000000001"
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url?.absoluteString ?? ""
+        switch request.httpMethod {
+        case "POST": answer(201, "")
+        case "DELETE": answer(200, "[{\"id\":7}]")
+        default:
+            if url.contains("chat_message_state") { answer(200, Self.states)
+            } else if url.contains("id=eq.7") { answer(200, "[\(Self.line(7))]")
+            } else if url.contains("id=eq.8") {
+                if Self.holds { Self.held = self } else { answer(200, "[\(Self.line(8))]") }
+            } else if url.contains("id=gt.") { answer(200, "[]")
+            } else { answer(200, "[\(Self.line(8)),\(Self.line(7))]") }
+        }
+    }
+    static func release() { holds = false; held?.answer(200, "[\(line(8))]"); held = nil }
+    private func answer(_ status: Int, _ body: String) {
+        let reply = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+/// Desk restores of lines 7 and 8 are being read when the viewer reports (or deletes) line 7. The
+/// restore of 7 was already fetched, and it put the line back until the next poll.
+func aRestoreOnTheWayDoesNotUndoAReportOrADelete() throws {
+    /// Runs main-actor work from this synchronous test, for at most ten seconds.
+    func finish(_ what: String, _ body: @escaping @MainActor () async throws -> Void) throws {
+        nonisolated(unsafe) var result: Result<Void, Error>?
+        Task { @MainActor in
+            do { try await body(); result = .success(()) } catch { result = .failure(error) }
+        }
+        let limit = Date().addingTimeInterval(10)
+        while result == nil, Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        guard let result else { throw Failure(description: "\(what): not done in 10 s") }
+        try result.get()
+    }
+    func change(_ id: Int, _ state: String, _ second: Int) -> String {
+        "{\"message_id\":\(id),\"state\":\"\(state)\",\"at\":\"2026-12-25T10:00:0\(second)Z\"}"
+    }
+    let room = try decode(ChatRoom.self, "{\"slug\":\"khajistan\",\"label\":\"K\",\"kind\":\"room\",\"status\":\"approved\"}")
+    for deletes in [false, true] {
+        let act = deletes ? "delete" : "report"
+        try finish(act) {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [StubChatProtocol.self]
+            let feed = ChatFeed(room: room, config: config) { ("T", StubChatProtocol.user) }
+            StubChatProtocol.states = "[\(change(7, "visible", 1)),\(change(8, "visible", 2))]"
+            StubChatProtocol.holds = true
+            await feed.loadOlder()
+            try expectEqual(feed.lines.map(\.id), [7, 8])
+            let mine = feed.lines[0]
+            // A line sent polls at once: that poll stops at line 8's fetch, with line 7's restore in hand.
+            let poll = Task { await feed.send("hello", handle: "a") }
+            let limit = Date().addingTimeInterval(5)
+            while StubChatProtocol.held == nil, Date() < limit { try await Task.sleep(for: .milliseconds(5)) }
+            try expect(StubChatProtocol.held != nil, "the poll reached line 8")
+            if deletes {
+                let deleted = await feed.delete(mine)
+                try expect(deleted, "deleted")
+            } else {
+                _ = await feed.report(mine)
+            }
+            try expectEqual(feed.lines.map(\.id), [8], "gone at once")
+            StubChatProtocol.release()
+            _ = await poll.value
+            try expectEqual(feed.lines.map(\.id), [8], "the older restore does not bring it back after a \(act)")
+            // The next poll reads the server's own hide after the restore, and the line stays gone.
+            StubChatProtocol.states = "[\(change(7, "visible", 1)),\(change(8, "visible", 2)),\(change(7, "hidden", 3))]"
+            _ = await feed.send("hello", handle: "a")
+            try expectEqual(feed.lines.map(\.id), [8])
+            // Negative: a restore made after it does bring the line back.
+            StubChatProtocol.states = "[\(change(7, "hidden", 3)),\(change(7, "visible", 4))]"
+            _ = await feed.send("hello", handle: "a")
+            try expectEqual(feed.lines.map(\.id), [7, 8], "a newer restore")
+        }
+    }
 }
 
 func chatMediaLines() throws {
@@ -7743,6 +7906,9 @@ let tests: [(String, () throws -> Void)] = [
     ("Reading Room: canonical aliases and mixed storage", readingCanonicalIssues),
     ("Reading Room: issue order follows the site", readingIssueOrder),
     ("Reading Room: names and issue labels follow the site", readingLabels),
+    ("Reading Room: an issue number past Int's range is a label, not a crash", readingHugeIssueNumbers),
+    ("Reading Room: an issue served from its own collection keeps its place", readingAbsorbedIssueOrder),
+    ("Reading Room: a kept place follows its issue when the catalogue moves it", readingPlaceFollowsItsIssue),
     ("Reading Room: where a page lives", readingPaths),
     ("Reading Room: the page server's answers and the access line", readingPageAnswers),
     ("Reading Room: batch answers", readingBatchAnswers),
@@ -7758,6 +7924,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Chat: requests, refusals, what is shown", chatRequestsAndRefusals),
     ("Chat: GIF and Pics/Vids lines, and what stays text", chatMediaLines),
     ("Chat: one failed restore does not keep other hidden lines up", chatModerationPlan),
+    ("Chat: a restore on the way does not undo a report or a delete", aRestoreOnTheWayDoesNotUndoAReportOrADelete),
     ("Saves: requests, and refusals", passportSaveRequests),
     ("Saves: films in any script, and named collections", passportFilmRefsAndCollections),
     ("Database route: direct, or the site's /sb/ proxy", supabaseRouteRewrites),

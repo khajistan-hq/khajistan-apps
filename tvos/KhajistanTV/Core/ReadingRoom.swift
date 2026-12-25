@@ -91,7 +91,9 @@ struct RRIssue: Equatable, Identifiable, Sendable {
     /// Position in its title, which is what tells two issues with one id apart.
     let index: Int
 
-    var key: String { "\(slug)|\(id)|\(index)" }
+    /// What names the issue wherever the catalogue puts it in its title.
+    var ref: String { slug + "|" + id }
+    var key: String { "\(ref)|\(index)" }
 }
 
 /// One title on the shelf: a publication, which may be several collections (:2079-2113).
@@ -112,6 +114,23 @@ struct RRTitle: Equatable, Identifiable, Sendable {
 
     /// The page the card shows: the declared cover page, else the first page (rrCoverPage, :1499).
     var coverPage: Int { RRPath.coverPages[slug] ?? 1 }
+
+    /// The issue a place kept on the device names, by `RRIssue.ref`, wherever the catalogue has
+    /// moved it. Several can share one (an issue ingested whole has no id): then the position, and
+    /// the label where one was kept, must both agree. One that cannot be told apart is no issue,
+    /// never its neighbour (2026-12-11).
+    func issue(ref: String, at index: Int, label: String? = nil) -> RRIssue? {
+        let same = issues.filter { $0.ref == ref }
+        guard same.count > 1 else { return same.first }
+        let exact = same.filter { $0.index == index && (label == nil || $0.label == label) }
+        return exact.count == 1 ? exact.first : nil
+    }
+
+    /// The same, from a kept `RRIssue.key`.
+    func issue(key: String, label: String? = nil) -> RRIssue? {
+        guard let cut = key.lastIndex(of: "|"), let index = Int(key[key.index(after: cut)...]) else { return nil }
+        return issue(ref: String(key[..<cut]), at: index, label: label)
+    }
 }
 
 /// Region tokens, as the shelf names them (REGION_DISPLAY :1028, RR_REGION_UMBRELLA :2417).
@@ -367,6 +386,9 @@ enum RRCatalogue {
             ? trimmed(title)
             : trimmed(title.components(separatedBy: "(")[0]))
         var issues: [RRIssue] = []
+        /// The id the catalogue lists each issue under. An issue served from its own collection's
+        /// copy has an empty storage id; without this one its table could not place it.
+        var listedIDs: [String] = []
         for member in members {
             let c = member.collection
             let rows = c.issues ?? []
@@ -392,16 +414,18 @@ enum RRCatalogue {
                 } else {
                     label = rawId.isEmpty ? "Issue" : rawId
                 }
+                let storedID = RRPath.issueID(rawId, slug: c.collection_slug)
+                listedIDs.append(storedID)
                 issues.append(RRIssue(
                     slug: row.childSlug ?? c.collection_slug,
-                    id: row.childSlug != nil ? "" : RRPath.issueID(rawId, slug: c.collection_slug),
+                    id: row.childSlug != nil ? "" : storedID,
                     label: label, pages: max(row.pages, 0), index: issues.count))
             }
         }
         let region = (head.collection_region ?? "").isEmpty ? "unknown" : head.collection_region!
         let memberSlugs = members.map { $0.collection.collection_slug }
         return RRTitle(slug: cardSlug, name: name, native: native, region: region,
-                       memberSlugs: memberSlugs, issues: RRIssueOrder.ordered(issues, memberSlugs: memberSlugs))
+                       memberSlugs: memberSlugs, issues: RRIssueOrder.ordered(issues, listedIDs: listedIDs, memberSlugs: memberSlugs))
     }
 
     /// RR_ISSUE_LABELS (:3306): labels set by hand, keyed by collection slug and the stored issue id.
@@ -466,15 +490,17 @@ enum RRCatalogue {
 /// table of their own on the site use that table instead (below). Labels follow the site too: an id-shaped
 /// issue takes its shape's label, and a table title takes the table's.
 enum RRIssueOrder {
-    static func ordered(_ issues: [RRIssue], memberSlugs: [String]) -> [RRIssue] {
-        if let table = memberSlugs.lazy.compactMap({ tables[$0] }).first { return byTable(issues, table) }
-        let shapes = issues.map { shape(id: $0.id, label: $0.label) }
+    /// `listedIDs` are the catalogue's own ids, where an issue's storage id is not the same.
+    static func ordered(_ issues: [RRIssue], listedIDs: [String]? = nil, memberSlugs: [String]) -> [RRIssue] {
+        let ids = listedIDs ?? issues.map(\.id)
+        if let table = memberSlugs.lazy.compactMap({ tables[$0] }).first { return byTable(issues, ids, table) }
+        let shapes = issues.indices.map { shape(id: ids[$0], label: issues[$0].label) }
         // The site renames an id-shaped issue whatever the title's size (:2700); only sorting needs three.
         let labels = issues.indices.map { shapes[$0]?.label ?? issues[$0].label }
         var rows = Array(issues.indices)
         guard issues.count >= 3 else { return reindexed(issues, rows, labels) }
         let n = Double(issues.count)
-        let dates = issues.indices.map { i in shapes[i]?.date ?? date(id: issues[i].id, label: labels[i]) }
+        let dates = issues.indices.map { i in shapes[i]?.date ?? date(id: ids[i], label: labels[i]) }
         if Double(dates.compactMap { $0 }.count) >= 0.8 * n {
             rows.sort { a, b in
                 switch (dates[a], dates[b]) {
@@ -540,8 +566,10 @@ enum RRIssueOrder {
         return t
     }()
 
-    private static func byTable(_ issues: [RRIssue], _ table: Table) -> [RRIssue] {
-        let keys = issues.map(table)
+    private static func byTable(_ issues: [RRIssue], _ ids: [String], _ table: Table) -> [RRIssue] {
+        let keys = zip(issues, ids).map { i, id in
+            table(RRIssue(slug: i.slug, id: id, label: i.label, pages: i.pages, index: i.index))
+        }
         let rows = issues.indices.sorted { a, b in
             switch (keys[a], keys[b]) {
             case let (x?, y?): return x.era != y.era ? x.era < y.era : x.n != y.n ? x.n < y.n : a < b
@@ -631,17 +659,16 @@ enum RRIssueOrder {
         guard i.slug == "tintin-arabic" || early, let m = groups(tintinId, i.id) else {
             return date(id: i.id, label: i.label).map { Key(era: 1, n: $0, label: i.label.isEmpty ? i.id : i.label) }
         }
-        let n = Int(num(m[1]))
+        guard let n = whole(m[1]) else { return nil }
         let year: Int?
         if m[2].isEmpty {
             year = early ? 1 : (n <= 33 ? 9 : 8)
         } else {
             let folder = early ? (n <= 24 ? [3, 2, 12, 13, 14, 15, 16] : n <= 26 ? [3, 2, 12, 13, 14, 15] : [3, 2])
                                : (n <= 33 ? [8, 5, 4, 7, 6] : [5, 4, 7, 6])
-            let k = Int(num(m[2])) - 1
-            year = folder.indices.contains(k) ? folder[k] : nil
+            year = whole(m[2]).flatMap { folder.indices.contains($0 - 1) ? folder[$0 - 1] : nil }
         }
-        return year.map { Key(era: 0, n: Double($0 * 1000 + n), label: "Year \($0) · No. \(n)") }
+        return year.map { Key(era: 0, n: Double($0) * 1000 + Double(n), label: "Year \($0) · No. \(n)") }
     }
     /// rrKhandanihaIssue (:2633): volume year, then number; in folders 2–14 file 1 is the next year's No. 1.
     private static func khandaniha(_ i: RRIssue) -> Key? {
@@ -1094,49 +1121,52 @@ enum RRIssueOrder {
     struct Shape { let shape: String; let n: Double; let label: String; let date: Double? }
     private static let shMonths = ["Farvardin", "Ordibehesht", "Khordad", "Tir", "Mordad", "Shahrivar", "Mehr", "Aban", "Azar", "Dey", "Bahman", "Esfand"]
     private static func re(_ p: String, _ o: NSRegularExpression.Options = []) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: o) }
-    private static let dateNo = re(#"^(\d{4})-(\d{2})-(\d{2})[-_]no0*(\d+)$"#)
-    private static let yearNo = [re(#"^t(1[234]\d\d)sh-(?:New-folder-[0-9a-f]+-)?0*(\d+)$"#, .caseInsensitive),
-                                 re(#"^(?:sal1[234]\d\d-)?sal(1[234]\d\d)[.-]sh0*(\d+)$"#, .caseInsensitive),
-                                 re(#"^(1[234]\d\d)-0*(\d+)$"#), re(#"^(1[234]\d\d)-(\d{3,4})-\d{1,2}$"#)]
-    private static let shDate = re(#"^(1[234]\d\d)-(\d{1,2})-(\d{1,2})$"#)
-    private static let noN = re(#"^no0*(\d+)$"#, .caseInsensitive)
-    private static let bareN = re(#"^0*(\d+)$"#)
-    private static let yearLike = re(#"^(1[89]|20)\d\d$"#)
+    private static let dateNo = re(#"^([0-9]{4})-([0-9]{2})-([0-9]{2})[-_]no0*([0-9]+)$"#)
+    private static let yearNo = [re(#"^t(1[234][0-9][0-9])sh-(?:New-folder-[0-9a-f]+-)?0*([0-9]+)$"#, .caseInsensitive),
+                                 re(#"^(?:sal1[234][0-9][0-9]-)?sal(1[234][0-9][0-9])[.-]sh0*([0-9]+)$"#, .caseInsensitive),
+                                 re(#"^(1[234][0-9][0-9])-0*([0-9]+)$"#), re(#"^(1[234][0-9][0-9])-([0-9]{3,4})-[0-9]{1,2}$"#)]
+    private static let shDate = re(#"^(1[234][0-9][0-9])-([0-9]{1,2})-([0-9]{1,2})$"#)
+    private static let noN = re(#"^no0*([0-9]+)$"#, .caseInsensitive)
+    private static let bareN = re(#"^0*([0-9]+)$"#)
+    private static let yearLike = re(#"^(1[89]|20)[0-9][0-9]$"#)
 
     private static func groups(_ r: NSRegularExpression, _ s: String) -> [String]? {
         guard let m = r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
         return (0..<m.numberOfRanges).map { Range(m.range(at: $0), in: s).map { String(s[$0]) } ?? "" }
     }
     private static func num(_ s: String) -> Double { Double(s) ?? 0 }
+    /// A number out of an id, or nil where it is past Int's range: `Int(num(s))` trapped on
+    /// "no9223372036854775808" and took the shelf with it.
+    private static func whole(_ s: String) -> Int? { Int(s) }
 
     static func shape(id: String, label: String) -> Shape? {
         if !label.isEmpty && label != id { return nil }
-        if let m = groups(dateNo, id) {
+        if let m = groups(dateNo, id), let no = whole(m[4]) {
             let d = utc(num(m[1]), num(m[2]) - 1, num(m[3]))
-            return Shape(shape: "date-no", n: d + num(m[4]), label: "\(m[1])-\(m[2])-\(m[3]) · No. \(Int(num(m[4])))", date: d)
+            return Shape(shape: "date-no", n: d + Double(no), label: "\(m[1])-\(m[2])-\(m[3]) · No. \(no)", date: d)
         }
-        if let m = yearNo.lazy.compactMap({ groups($0, id) }).first {
-            let y = num(m[1]), k = num(m[2])
-            return Shape(shape: "sh-year-no", n: y * 100000 + k, label: "\(Int(y)) · No. \(Int(k))", date: utc(y + 621, 2, 21) + k * 1000)
+        if let m = yearNo.lazy.compactMap({ groups($0, id) }).first, let year = whole(m[1]), let no = whole(m[2]) {
+            let y = Double(year), k = Double(no)
+            return Shape(shape: "sh-year-no", n: y * 100000 + k, label: "\(year) · No. \(no)", date: utc(y + 621, 2, 21) + k * 1000)
         }
-        if let m = groups(shDate, id), let mo = Int(m[2]), let d = Int(m[3]), (1...12).contains(mo), (1...31).contains(d) {
-            let g = gregorian(jdn(Int(m[1])!, mo, d))
-            return Shape(shape: "sh-date", n: num(m[1]) * 10000 + Double(mo * 100 + d),
-                         label: "\(d) \(shMonths[mo - 1]) \(Int(m[1])!)", date: utc(Double(g.0), Double(g.1 - 1), Double(g.2)))
+        if let m = groups(shDate, id), let y = whole(m[1]), let mo = whole(m[2]), let d = whole(m[3]), (1...12).contains(mo), (1...31).contains(d) {
+            let g = gregorian(jdn(y, mo, d))
+            return Shape(shape: "sh-date", n: Double(y * 10000 + mo * 100 + d),
+                         label: "\(d) \(shMonths[mo - 1]) \(y)", date: utc(Double(g.0), Double(g.1 - 1), Double(g.2)))
         }
-        if let m = groups(noN, id) { return Shape(shape: "number", n: num(m[1]), label: "No. \(Int(num(m[1])))", date: nil) }
+        if let m = groups(noN, id), let no = whole(m[1]) { return Shape(shape: "number", n: Double(no), label: "No. \(no)", date: nil) }
         if let m = groups(bareN, id), groups(yearLike, id) == nil { return Shape(shape: "number", n: num(m[1]), label: id, date: nil) }
         return nil
     }
 
     // MARK: rrIssueDate (:9332)
 
-    private static let monthDate = re(#"(?:^|[^0-9])(\d{4})-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?(?![0-9])"#)
-    private static let solarYear = re(#"(?:^|[^0-9])(1[2-4]\d{2})\s*(?:sh|s\.h\.|هـ ?ش)(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"#, .caseInsensitive)
-    private static let monthName = re(#"(?:^|[^a-z])(?:(\d{1,2})[\s_-]+)?(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|sep|oct|okt|nov|dec|des)[a-z]*\.?(?:[\s,_-]+(\d{1,2})(?![0-9]))?[\s,_-]+((?:1[89]|20)\d{2})(?![0-9])"#, .caseInsensitive)
-    private static let onlyDigits = re(#"^\d{1,5}$"#)
-    private static let issueNumber = re(#"(?:(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))nos?\.?|(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))issue|(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))number|#|_no|-no)\s*0*\d{1,5}"#, .caseInsensitive)
-    private static let bareYear = re(#"(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))(1[2-9]\d{2}|20\d{2})(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"#)
+    private static let monthDate = re(#"(?:^|[^0-9])([0-9]{4})-(0[1-9]|1[0-2])(?:-(0[1-9]|[12][0-9]|3[01]))?(?![0-9])"#)
+    private static let solarYear = re(#"(?:^|[^0-9])(1[2-4][0-9]{2})\s*(?:sh|s\.h\.|هـ ?ش)(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"#, .caseInsensitive)
+    private static let monthName = re(#"(?:^|[^a-z])(?:([0-9]{1,2})[\s_-]+)?(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|sep|oct|okt|nov|dec|des)[a-z]*\.?(?:[\s,_-]+([0-9]{1,2})(?![0-9]))?[\s,_-]+((?:1[89]|20)[0-9]{2})(?![0-9])"#, .caseInsensitive)
+    private static let onlyDigits = re(#"^[0-9]{1,5}$"#)
+    private static let issueNumber = re(#"(?:(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))nos?\.?|(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))issue|(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))number|#|_no|-no)\s*0*[0-9]{1,5}"#, .caseInsensitive)
+    private static let bareYear = re(#"(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))(1[2-9][0-9]{2}|20[0-9]{2})(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"#)
     private static let months = ["jan": 0, "feb": 1, "mar": 2, "apr": 3, "may": 4, "mei": 4, "jun": 5, "jul": 6,
                                  "aug": 7, "agu": 7, "sep": 8, "oct": 9, "okt": 9, "nov": 10, "dec": 11, "des": 11]
     static let yearLo = 1830.0
@@ -1328,7 +1358,7 @@ struct RRPageAnswer: Equatable, Sendable {
     var reuseFor: TimeInterval? {
         switch status {
         case 200:
-            let life = min(480, ttl.map { TimeInterval($0 - 10) } ?? 480)
+            let life = min(480, ttl.map { TimeInterval($0) - 10 } ?? 480)
             return life > 0 ? life : nil
         case 451: return 480
         case 401, 403: return 60

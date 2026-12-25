@@ -56,19 +56,85 @@ struct FadeHarness {
         report(dead < 0.01, "the dead air after it stays silent (volume \(dead) at 178 s)")
         out.stop()
 
-        // A Pause and Play inside the fade-out: the Play's fade-in must not bring the sound back
-        // up for the file's last seconds.
+        /// Pauses `player` for half a second at `second` of its file, inside a fade-out that ends
+        /// at 175 s, and presses Play: the sound carries on down from where the Pause left it,
+        /// neither cut to silence nor brought back up, and is down by `quietAt`.
+        func pauseInFade(_ player: PlayerController, at second: Double, quietAt: Double, _ name: String) async {
+            _ = await volume(player, at: second)
+            player.pause()
+            let left = player.player.volume
+            try? await Task.sleep(for: .milliseconds(500))
+            let kept = player.player.volume
+            player.resume()
+            await started(player, name)
+            let back = player.player.volume
+            var top = back
+            _ = await wait(15, {
+                top = max(top, player.player.volume)
+                return player.player.currentTime().seconds >= quietAt
+            })
+            let end = player.player.volume
+            report(left > 0.3 && kept == left && back > 0.2, "\(name): Play keeps the sound the Pause left (\(left) at the Pause, \(back) after Play)")
+            report(top <= left + 0.001 && end < 0.2, "\(name): and it falls the rest of the way (highest \(top), \(end) at \(quietAt) s)")
+        }
+
+        // The file's own fade-out.
         let held = PlayerController()
         held.attach(url: tone, seekTo: 168, title: "held", subtitle: nil, isLive: false, fadeOut: (5, 4))
         await started(held, "pause in the fade")
-        _ = await volume(held, at: 173)
-        held.pause()
-        try? await Task.sleep(for: .milliseconds(500))
-        held.resume()
-        await started(held, "resume in the fade")
-        try? await Task.sleep(for: .milliseconds(1200))
-        report(held.player.volume < 0.01, "a Play inside the fade-out leaves the sound down (volume \(held.player.volume))")
+        await pauseInFade(held, at: 172.5, quietAt: 175.4, "pause in the fade")
         held.stop()
+
+        // The fade-out of a crossing the store refused, before its clean_end silences the file.
+        let heldAlone = PlayerController()
+        heldAlone.mayCross = { false }
+        heldAlone.onEnded = {}
+        heldAlone.attach(url: tone, seekTo: 168, title: "held alone", subtitle: nil, isLive: false, endTail: 5, cross: 4)
+        await started(heldAlone, "pause in a refused crossing")
+        await pauseInFade(heldAlone, at: 172.5, quietAt: 174.85, "pause in a refused crossing")
+        heldAlone.stop()
+
+        #if os(iOS)
+        // The system's own pause (a call, headphones out) stops the ramp too: it must not run on
+        // to silence while nothing plays.
+        let called = PlayerController()
+        called.attach(url: tone, seekTo: 168, title: "called", subtitle: nil, isLive: false, fadeOut: (5, 4))
+        await started(called, "system pause in the fade")
+        _ = await volume(called, at: 172.5)
+        called.player.pause()
+        guard await wait(5, { called.state == .paused }) else { print("ERROR the system pause was never followed"); exit(2) }
+        let calledAt = called.player.volume
+        try? await Task.sleep(for: .milliseconds(700))
+        report(calledAt > 0.3 && called.player.volume == calledAt, "a system pause in the fade holds the sound where it was (\(calledAt), then \(called.player.volume))")
+        await pauseInFade(called, at: 172.5, quietAt: 175.4, "system pause in the fade")
+        called.stop()
+        #endif
+
+        #if os(tvOS)
+        // The strip's-end fade, on a file with no fade-out of its own.
+        let heldStrip = PlayerController()
+        heldStrip.attach(url: tone, seekTo: 168, title: "held strip", subtitle: nil, isLive: false)
+        await started(heldStrip, "pause in a strip's end")
+        _ = await volume(heldStrip, at: 171)
+        heldStrip.fadeToHandover(over: 4)
+        await pauseInFade(heldStrip, at: 172.5, quietAt: 175.4, "pause in a strip's end")
+        heldStrip.stop()
+        #endif
+
+        // A handover point reached while paused (a tick queued as Pause was pressed; here a seek
+        // makes the player report one) waits for Play.
+        let waiting = PlayerController()
+        var waited = 0
+        waiting.onEnded = { waited += 1 }
+        waiting.attach(url: tone, seekTo: 170, title: "waiting", subtitle: nil, isLive: false, endTail: 5)
+        await started(waiting, "paused at the handover")
+        waiting.pause()
+        await waiting.player.seek(to: CMTime(seconds: 176, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        let underPause = await wait(1, { waited > 0 })
+        waiting.resume()
+        let afterPlay = await wait(5, { waited > 0 })
+        report(!underPause && afterPlay && waited == 1, "a handover point under a Pause waits for Play (under the Pause: \(underPause), after: \(waited))")
+        waiting.stop()
 
         // A handover onto a soundtrack comes up over 4 s; a tune-in keeps the player's own
         // ramp (0.9 s on the iPhone, 0.5 s on the Apple TV), from wherever the file starts.
@@ -141,8 +207,8 @@ struct FadeHarness {
         report(!rose && afterStrip < 0.01, "a strip's end fades its file out in 3 s, never rising (volume \(afterStrip) at 3.2 s)")
         strip.attach(url: tone, seekTo: 30, title: "after strip", subtitle: nil, isLive: false, fadeInOver: 4)
         await started(strip, "after strip")
-        try? await Task.sleep(for: .milliseconds(4400))
-        report(strip.player.volume > 0.99, "and the next programme on that player comes up (volume \(strip.player.volume) at 4.4 s)")
+        let stripUp = await wait(8, { strip.player.volume > 0.99 })
+        report(stripUp, "and the next programme on that player comes up (volume \(strip.player.volume) within 8 s)")
         strip.stop()
 
         // A strip's end inside the file's own fade-out: that fade carries on and still reaches
@@ -164,8 +230,8 @@ struct FadeHarness {
         quick.fadeToHandover(over: 3)
         quick.attach(url: tone, seekTo: 30, title: "after quick", subtitle: nil, isLive: false, fadeInOver: 4)
         await started(quick, "after quick")
-        try? await Task.sleep(for: .milliseconds(4400))
-        report(quick.player.volume > 0.99, "a handover right after a strip fade is asked for still comes up (volume \(quick.player.volume) at 4.4 s)")
+        let quickUp = await wait(8, { quick.player.volume > 0.99 })
+        report(quickUp, "a handover right after a strip fade is asked for still comes up (volume \(quick.player.volume) within 8 s)")
         quick.stop()
         #endif
 
@@ -173,11 +239,15 @@ struct FadeHarness {
         // 175 s, faded out by then, and its own end at 180 s is not a second handover.
         let early = PlayerController()
         var ends: [Double] = []
-        early.onEnded = { ends.append(early.player.currentTime().seconds) }
+        // Read as the handover is made: a poll afterwards could find a fade that finished late.
+        var quietAtEnd: Float = 1
+        early.onEnded = {
+            if ends.isEmpty { quietAtEnd = early.player.volume }
+            ends.append(early.player.currentTime().seconds)
+        }
         early.attach(url: tone, seekTo: 168, title: "early", subtitle: nil, isLive: false, fadeOut: (5, 4), endTail: 5)
         await started(early, "clean end")
         _ = await wait(10, { !ends.isEmpty })
-        let quietAtEnd = early.player.volume
         _ = await volume(early, at: 179.5)
         try? await Task.sleep(for: .milliseconds(1500))   // past the file's own end
         let at = ends.first ?? -1
@@ -254,6 +324,24 @@ struct FadeHarness {
         report(outgoing.state == .idle && card == "the next one", "the outgoing file's stop leaves the next one's Now Playing card (card: \(card ?? "none"))")
         incoming.stop()
 
+        #if os(iOS)
+        // The lock screen's Pause reaches the outgoing player until the next one starts. Held there
+        // past the crossing's end, it keeps the Pause, and Play does what the store left for it.
+        let lockHeld = PlayerController()
+        lockHeld.onEnded = { lockHeld.playsOutWhile = { false } }
+        lockHeld.attach(url: tone, seekTo: 166, title: "held in a crossing", subtitle: nil, isLive: false, endTail: 5, cross: 1)
+        await started(lockHeld, "held in a crossing")
+        let letGo = await wait(20, { lockHeld.releasing })
+        lockHeld.pause()
+        var joinedLive = false
+        lockHeld.playInstead = { joinedLive = true }
+        try? await Task.sleep(for: .seconds(2))   // the crossing lasts 1.1 s
+        let kept = lockHeld.pausedByViewer && lockHeld.player.currentItem != nil
+        lockHeld.resume()
+        report(letGo && kept && joinedLive, "a lock-screen Pause in a crossing is kept, and Play joins live")
+        lockHeld.stop()
+        #endif
+
         #if os(tvOS)
         // A player that held its sound for a cue and was stopped is heard on its next signal (the
         // crossing's fall-back attaches the next programme on the player behind).
@@ -264,8 +352,8 @@ struct FadeHarness {
         heldCue.stop()
         heldCue.attach(url: tone, seekTo: 30, title: "after the cue", subtitle: nil, isLive: false, fadeInOver: 4)
         await started(heldCue, "after the cue")
-        try? await Task.sleep(for: .milliseconds(4400))
-        report(heldCue.player.volume > 0.99, "a player stopped while holding its sound is heard on its next signal (volume \(heldCue.player.volume))")
+        let heldCueUp = await wait(8, { heldCue.player.volume > 0.99 })
+        report(heldCueUp, "a player stopped while holding its sound is heard on its next signal (volume \(heldCue.player.volume))")
         heldCue.stop()
         #endif
 
@@ -310,6 +398,21 @@ struct FadeHarness {
         _ = await wait(1, { late > 0 })
         report(late == 1, "a handover with no listener yet is not lost (\(late) once one is set)")
         behind.stop()
+
+        // A Pics/Vids clip loops by a seek to its start, on the same item: it ends every time round.
+        let loop = PlayerController()
+        var rounds = 0
+        loop.onEnded = {
+            rounds += 1
+            loop.player.seek(to: CMTime(seconds: 178.5, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            loop.player.play()
+        }
+        loop.attach(url: tone, seekTo: 178.5, title: "loop", subtitle: nil, isLive: false)
+        loop.player.actionAtItemEnd = .none
+        await started(loop, "loop")
+        let loops = await wait(20, { rounds >= 3 })
+        report(loops, "a clip that loops by a seek ends every time round (\(rounds) ends)")
+        loop.stop()
 
         let tuned = PlayerController()
         tuned.attach(url: tone, seekTo: 30, title: "tune-in", subtitle: nil, isLive: false)

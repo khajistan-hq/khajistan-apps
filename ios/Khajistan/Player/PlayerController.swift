@@ -25,6 +25,14 @@ final class PlayerController {
     @ObservationIgnored var onEnded: (() -> Void)?
 
     @ObservationIgnored private var wantsPlayback = false
+    /// The viewer pressed Pause, on screen or on the lock screen, and has not pressed Play since.
+    /// `state` cannot say this: the end of a file reads as paused too.
+    @ObservationIgnored private(set) var pausedByViewer = false
+    /// What Play does in place of going on with the file (TransmissionStore: join the channel live),
+    /// whatever paused it: the viewer, a call, headphones pulled out. Nil goes on with the file.
+    @ObservationIgnored var playInstead: (() -> Void)?
+    /// Whether what `playInstead` started is still on its way: the one-button toggle then pauses it.
+    @ObservationIgnored var isJoining: (() -> Bool)?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -39,6 +47,9 @@ final class PlayerController {
     private static let rampIn = 0.9
     /// Set once that fade-out has begun: no fade-in brings the sound back up after it.
     @ObservationIgnored private var fadingOut = false
+    /// Where in the file (seconds) that fade-out reaches silence: a Pause cuts the ramp short,
+    /// and Play takes the rest of the way down by here.
+    @ObservationIgnored private var fadeOutEnd = 0.0
     /// Set once the file reached its handover before its end (ProgrammeEnd): its own end, still
     /// to come, is not a second handover.
     @ObservationIgnored private var endedEarly = false
@@ -134,6 +145,7 @@ final class PlayerController {
         generation += 1
         let gen = generation
         wantsPlayback = true
+        pausedByViewer = false
         state = .tuning
         timeoutTask?.cancel()
         removeItemObservers()
@@ -162,7 +174,9 @@ final class PlayerController {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self, gen == self.generation, !self.endedEarly else { return }
-                self.endedEarly = true
+                // Only a file watched for its handover hands over once. A clip that loops by a
+                // seek, with no new attach, ends every time round.
+                self.endedEarly = self.tailObserver != nil
                 self.onEnded?()
             }
         }
@@ -242,12 +256,15 @@ final class PlayerController {
                         // Refused: fades out alone, unless a fade to the handover is already
                         // running (the strip's-end watch), which ends sooner.
                         self.fadingOut = true
+                        self.fadeOutEnd = music
                         self.fadeInPending = false
                         await self.ramp(to: 0, over: left, linear: true)
                     }
                     return
                 }
-                if let end, !self.endedEarly, self.onEnded != nil, ProgrammeEnd.reached(at: time.seconds, duration: duration, tail: end) {
+                // Not while paused: a tick already queued when Pause was pressed would hand over under
+                // it. The first tick after Play does.
+                if let end, !self.endedEarly, self.onEnded != nil, self.state != .paused, ProgrammeEnd.reached(at: time.seconds, duration: duration, tail: end) {
                     self.endedEarly = true
                     // The tail is not played: an uploader's closing slide is not heard while the
                     // next programme loads.
@@ -262,6 +279,7 @@ final class PlayerController {
                 // way down from where it stopped.
                 if self.fadingOut, self.state != .playing || self.player.volume == 0 || self.fadeTask?.isCancelled == false { return }
                 self.fadingOut = true
+                self.fadeOutEnd = time.seconds + left
                 self.fadeInPending = false
                 await self.ramp(to: 0, over: left, linear: true)
             }
@@ -270,17 +288,20 @@ final class PlayerController {
 
     /// The crossfade's outgoing half: this player has handed over, and plays on, falling in a
     /// straight line to silence over `seconds`, then stops. Nothing brings its sound back up. A
-    /// Pause, a stop or a new signal on this player ends it at once.
+    /// stop or a new signal on this player ends it at once, and so does a Pause in front.
     private func letGo(over seconds: Double) {
         releasing = true
         fadingOut = true
+        fadeOutEnd = player.currentTime().seconds + seconds
         fadeInPending = false
         let gen = generation
         let done = ContinuousClock.now + .seconds(seconds) + .milliseconds(100)
         Task { await ramp(to: 0, over: seconds, linear: true) }
         Task {
-            while gen == generation, releasing, ContinuousClock.now < done {
-                if let heard = playsOutWhile, !heard() { break }
+            // Paused by the viewer here (the lock screen reaches this player until the next one
+            // starts), it waits for Play: stopping would lose the Pause.
+            while gen == generation, releasing, pausedByViewer || ContinuousClock.now < done {
+                if !pausedByViewer, let heard = playsOutWhile, !heard() { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard gen == generation, releasing else { return }
@@ -288,8 +309,17 @@ final class PlayerController {
         }
     }
 
+    /// The rest of a fade-out that a Pause cut short, from the volume it was left at. One still
+    /// running, or done, is left alone.
+    private func finishFadeOut() async {
+        let left = fadeOutEnd - player.currentTime().seconds
+        guard state == .playing, fadeTask?.isCancelled != false, left.isFinite else { return }
+        await ramp(to: 0, over: max(0.05, left), linear: true)
+    }
+
     func pause() {
         wantsPlayback = false
+        pausedByViewer = true
         fadeTask?.cancel()
         player.pause()
         state = .paused
@@ -297,10 +327,18 @@ final class PlayerController {
     }
 
     func resume() {
+        pausedByViewer = false
+        // A Play sent while it already plays (a car's or a headset's button) changes nothing.
+        guard state != .playing else { return }
+        if let playInstead {
+            playInstead()
+            return
+        }
         guard player.currentItem != nil else { return }
         wantsPlayback = true
         state = .tuning
-        player.volume = 0
+        // Inside a fade-out the sound stays where the Pause left it, and falls from there.
+        if !fadingOut { player.volume = 0 }
         fadeInPending = true
         player.play()
         // The wait that follows is ended by playing or by this: syncWithPlayer finds .tuning
@@ -350,12 +388,14 @@ final class PlayerController {
     }
 
     func toggle() {
-        if wantsPlayback { pause() } else { resume() }
+        if wantsPlayback || isJoining?() == true { pause() } else { resume() }
     }
 
-    func stop() {
+    /// `keepingCard` leaves the Now Playing card for the signal about to replace this one.
+    func stop(keepingCard: Bool = false) {
         releasing = false
         wantsPlayback = false
+        pausedByViewer = false
         fadeTask?.cancel()
         fadeInPending = false
         generation += 1
@@ -364,7 +404,7 @@ final class PlayerController {
         player.pause()
         player.replaceCurrentItem(with: nil)
         removeItemObservers()
-        if Self.active === self { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+        if !keepingCard, Self.active === self { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         state = .idle
     }
 
@@ -396,7 +436,7 @@ final class PlayerController {
                 fadeInPending = false
                 // Read when the ramp starts: a fade-out that began in between wins.
                 Task {
-                    guard !fadingOut else { return }
+                    guard !fadingOut else { await finishFadeOut(); return }
                     await ramp(to: 1, over: fadeInSeconds, linear: fadeInLinear)
                 }
             }
@@ -415,6 +455,8 @@ final class PlayerController {
             // toggle resumes on the first tap. pause() sets .paused itself before this runs.
             if state == .playing, wantsPlayback {
                 wantsPlayback = false
+                // As pause() does: a fade-out must not run on to silence while nothing plays.
+                fadeTask?.cancel()
                 state = .paused
                 updateNowPlayingRate(0)
             }

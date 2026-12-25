@@ -81,6 +81,8 @@ final class TransmissionStore {
     /// When `programming` landed, in system uptime, and whether a fetch is refreshing a held one.
     @ObservationIgnored private var fetchedAt: TimeInterval?
     @ObservationIgnored private var refreshing = false
+    /// The preview password that opened the month held; nil for a month anyone can read.
+    @ObservationIgnored private var gatedBy: String?
     /// How long a month's schedule is trusted before it is fetched again.
     static let scheduleMaxAge: TimeInterval = 30 * 60
     /// Bumped by every schedule fetch. An answer that arrives under an older number belongs to a
@@ -128,8 +130,9 @@ final class TransmissionStore {
         var etag: String? = nil
         /// The body is the copy kept on the device, answered by a 304.
         var fromCache = false
-        /// The body was opened by the preview password, so it is kept only while that is held.
-        var authorized = false
+        /// The preview password it was asked for with, nil for an answer anyone gets: a body one
+        /// opened is kept only while that is held.
+        var password: String? = nil
     }
 
     init(auth: AuthStore) {
@@ -189,8 +192,8 @@ final class TransmissionStore {
     /// Whole hours of footage in the month's programmes, from each one's own length (owner,
     /// 2026-11-27: "why is it not showing hours of footage on the transmission").
     var programmeHours: Int? {
-        programming.map { p in
-            Int(p.programmes.values.reduce(0) { $0 + ($1.seconds ?? ($1.nominal_minutes ?? 0) * 60) } / 3600)
+        programming.flatMap { p in
+            Int(exactly: (p.programmes.values.reduce(0) { $0 + ($1.seconds ?? ($1.nominal_minutes ?? 0) * 60) } / 3600).rounded(.down))
         }
     }
 
@@ -350,13 +353,14 @@ final class TransmissionStore {
         do {
             // Without the preview password first: after the launch switch the schedule is
             // public, and a stored password that no longer matches must not stand in the way.
-            var authorization: String?
+            var authorization: String?, used: String?
             reply = try await send(request(authorization: nil, ifNoneMatch: held))
             if reply.status == 401, let password = auth.previewPassword {
                 guard gen == scheduleGeneration else { return }
+                used = password
                 authorization = Transmission.basicAuthorization(user: KJConfig.previewUser, password: password)
                 reply = try await send(request(authorization: authorization, ifNoneMatch: held))
-                reply.authorized = true
+                reply.password = used
             }
             if reply.status == 304 {
                 guard gen == scheduleGeneration else { return }
@@ -365,15 +369,16 @@ final class TransmissionStore {
                 if programming != nil, month == monthKey, schedule == .ready {
                     fetchedAt = ProcessInfo.processInfo.systemUptime
                     refreshing = false
+                    gatedBy = used
                     return
                 }
                 // Unchanged: the copy on the device is the schedule. Purged since? Fetch it whole.
                 if let data = await Task.detached(priority: .userInitiated, operation: { cache.data(month: monthKey) }).value {
-                    reply = Reply(data: data, status: 200, fromCache: true)
+                    reply = Reply(data: data, status: 200, fromCache: true, password: used)
                 } else {
                     guard gen == scheduleGeneration else { return }
                     reply = try await send(request(authorization: authorization, ifNoneMatch: nil))
-                    reply.authorized = authorization != nil
+                    reply.password = used
                 }
             }
         } catch {
@@ -386,6 +391,11 @@ final class TransmissionStore {
     }
 
     private func apply(_ reply: Reply, month monthKey: String, generation gen: Int) async {
+        // Asked for with a password changed since: asked again with the one held now.
+        if let used = reply.password, used != auth.previewPassword {
+            await fetchSchedule(month: monthKey, generation: gen)
+            return
+        }
         switch reply.status {
         case 200:
             break
@@ -420,9 +430,13 @@ final class TransmissionStore {
             return
         }
         guard gen == scheduleGeneration else { return }
+        if let used = reply.password, used != auth.previewPassword {   // changed while it decoded
+            await fetchSchedule(month: monthKey, generation: gen)
+            return
+        }
         // Kept only once it has decoded, so a broken file is never the one sent back as current.
         // A password cleared while this fetch was in flight: its body is not put back on disk.
-        if let etag = reply.etag, !reply.authorized || auth.previewPassword != nil {
+        if let etag = reply.etag, reply.password == nil || auth.previewPassword != nil {
             let revision = accessRevision
             Task { [weak self] in
                 await Task.detached(priority: .utility) { ScheduleCache.shared.store(body, etag: etag, month: monthKey) }.value
@@ -432,6 +446,7 @@ final class TransmissionStore {
             }
         }
         programming = decoded
+        gatedBy = reply.password
         scheduleRevision += 1
         // The month after, fetched for the guide, is this month now: one copy is held, not two.
         if let next = nextProgramming, let nextEnd = StationClock.monthEnd(next),
@@ -455,6 +470,14 @@ final class TransmissionStore {
         nextEpoch += 1
         month = nil
         schedule = state
+    }
+
+    /// The preview password was changed or cleared: a month it opened goes with it, and the month
+    /// after, and is asked for again at once. A month anyone can read stays.
+    private func dropGatedSchedule() {
+        guard programming != nil, let gatedBy, gatedBy != auth.previewPassword else { return }
+        dropSchedule(.idle, refused: true)
+        Task { await loadSchedule() }
     }
 
     // MARK: - Tuning
@@ -577,6 +600,7 @@ final class TransmissionStore {
         if auth.previewPassword == nil {
             Task.detached(priority: .utility) { ScheduleCache.shared.clear() }
         }
+        dropGatedSchedule()
         // A refused refresh clears the session from inside `carrier`, whose answer the
         // generation bump above then drops: say so here, or the screen waits on a loader.
         if watching, auth.session == nil { phase = .needsSignIn }
@@ -626,7 +650,8 @@ final class TransmissionStore {
             return
         }
         guard let url = await carrier(for: route, generation: gen) else { return }
-        guard gen == generation else { return }
+        // Not over a Pause pressed at a handover while the address was asked for.
+        guard gen == generation, player.state != .paused else { return }
         player.mayCross = { [weak self] in self?.crossesNow() ?? false }
         player.onEnded = { [weak self] in
             Task { @MainActor in
@@ -685,7 +710,16 @@ final class TransmissionStore {
     /// The file ended: the next programme of the same channel starts at its own beginning,
     /// as it does on air. With nothing following, the channel is off air until it returns.
     func handover() async {
-        guard case .onAir(let current) = phase, let p = programming else { return }
+        // A paused programme stays paused past its end (as resyncClock): Play joins the channel live.
+        guard player.state != .paused, case .onAir(let current) = phase else { return }
+        // A channel change tuning behind wins: its cut comes when it plays or its bird has gone, and
+        // a handover here would drop the change and leave that player streaming, silent.
+        guard !incoming.holdsSound || incoming.cued else { return }
+        // The month was withdrawn under the programme (dropSchedule): tuning asks again and says why.
+        guard let p = programming else {
+            await tune(channel: channelNumber)
+            return
+        }
         let now = Self.now()
         if let month, month != StationClock.stationMonth(now) {
             await tune(channel: channelNumber)
@@ -697,7 +731,7 @@ final class TransmissionStore {
         if let wait = StationClock.monthHandoverWait(after: current, at: now) {
             let gen = generation
             try? await Task.sleep(for: .seconds(wait + 0.05))   // a hair past the turn
-            guard gen == generation, case .onAir = phase else { return }
+            guard gen == generation, player.state != .paused, case .onAir = phase else { return }
             await tune(channel: channelNumber)
             return
         }

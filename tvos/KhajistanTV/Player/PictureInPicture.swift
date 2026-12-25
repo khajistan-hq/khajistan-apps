@@ -81,7 +81,8 @@ final class PictureInPicture: NSObject {
     /// Items given the caption compositor, so it comes off them when the window has gone.
     @ObservationIgnored private var composited = NSHashTable<AVPlayerItem>.weakObjects()
     @ObservationIgnored private var compositing: Task<Void, Never>?
-    /// `stop()` came while the window was opening: if AVKit opens it anyway, it is closed at once.
+    /// `stop()` came while the window was opening, or `start` gave up on it: if AVKit
+    /// opens it anyway, it is closed at once.
     @ObservationIgnored private var abandoned = false
     /// The bar's shown state and the window's own Play (PiPPlayFollower).
     @ObservationIgnored private var playFollower = PiPPlayFollower(playing: true)
@@ -144,6 +145,8 @@ final class PictureInPicture: NSObject {
             try? await Task.sleep(for: Self.startWait)
             guard let self, !Task.isCancelled, !self.isActive else { return }
             self.pending = nil
+            // A window that opens after this has no screen behind it: closed at once (windowOpened).
+            self.abandoned = true
             pip.stopPictureInPicture()
             self.onFail?("Picture in picture did not open. Try again.")
             self.finish()

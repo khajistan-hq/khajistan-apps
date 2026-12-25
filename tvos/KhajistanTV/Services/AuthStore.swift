@@ -182,15 +182,13 @@ final class AuthStore {
         let (data, response) = try await urlSession.data(for: AuthAPI.refreshRequest(refreshToken: current.refreshToken))
         guard access == accessGeneration, operation == authOperation, session == current else { throw AuthStoreError.unavailable }
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        // A server fault, a rate limit or a timeout is not a refusal: the session stays.
-        if code >= 500 || code == 429 || code == 408 { throw AuthStoreError.unavailable }
-        guard code < 400 else {
+        if AuthAPI.refusesRefresh(status: code, body: data) {
             clearSession()
             throw AuthError.server("Sign in again.")
         }
-        // A 200 that is not a session (a captive portal's page, a proxy's) is not a refusal: the
-        // session stays for the next try (2026-12-11).
-        guard let fresh = try? AuthAPI.session(from: data, now: Date()) else { throw AuthStoreError.unavailable }
+        // Anything else that is not a session (a server fault, a rate limit, a captive portal's page
+        // under a 200, an edge page under a 4xx) is not a refusal: the session stays for the next try.
+        guard code < 400, let fresh = try? AuthAPI.session(from: data, now: Date()) else { throw AuthStoreError.unavailable }
         guard fresh.userId == current.userId else { throw AuthStoreError.unavailable }
         session = fresh
         persist(fresh)

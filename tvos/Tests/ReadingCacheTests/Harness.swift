@@ -81,10 +81,15 @@ enum SupabaseRoute {
     /// Page addresses the server answers 404 to, and the life (seconds) of the address it signs.
     static var missing: Set<String> = []
     static var ttl = 600
+    /// The content-warning rows, or nil while the database does not answer.
+    static var warnings: Data?
     init(configuration: URLSessionConfiguration) {}
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         Self.requests.append(request)
         let storage = request.url?.path.hasPrefix("/storage/") == true
+        if let warnings = Self.warnings, request.url?.path == "/rest/v1/digital_archive" {
+            return (warnings, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
         guard storage || request.url?.path.hasSuffix("rr-modules.json") == true || request.url?.path == Self.pageServer else {
             throw URLError(.unsupportedURL) // A warm catalogue must not be downloaded again.
         }
@@ -472,6 +477,47 @@ enum SupabaseRoute {
               "an older download's failure does not delete the deadline of the load that owns it")
         URLSession.holdStorage = false
         URLSession.missing = []
+
+        // A pass holder whose token could not be refreshed is not told to buy a pass.
+        auth.tokenFails = true
+        URLSession.status = 401
+        let unproved = await store.page(wide, stored: 7)
+        if case .outcome(.unavailable) = unproved { check(true, "a refusal given to a stranger is not this viewer's") }
+        else { check(false, "a refusal given to a stranger is not this viewer's") }
+        URLSession.status = 200
+        let openToAll = await store.page(wide, stored: 8)
+        check(isImage(openToAll), "a page open to all is still read without the token")
+        auth.tokenFails = false
+        URLSession.status = 401
+        let gated = await store.page(wide, stored: 9)
+        if case .outcome(.members) = gated { check(true, "a refusal with the viewer's own token stands") }
+        else { check(false, "a refusal with the viewer's own token stands") }
+
+        // A cover asked for while the page server is down is asked for again when next shown.
+        let covered = RRTitle(slug: "cover-title", name: "C", native: "", region: "indus", memberSlugs: ["cover-title"],
+                              issues: [RRIssue(slug: "cover-title", id: "one", label: "One", pages: 10, index: 0)])
+        let card = store.card(for: covered)
+        URLSession.status = 500
+        store.want(covered)
+        for _ in 0..<500 where !card.failed { try? await Task.sleep(for: .milliseconds(10)) }
+        check(card.failed && card.image == nil, "a cover the server could not sign fails")
+        URLSession.status = 200
+        store.want(covered)
+        for _ in 0..<500 where card.image == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        check(card.image != nil, "the cover is asked for again the next time its card is shown")
+        let coverBatches = URLSession.sent("batch")
+        store.want(covered)
+        try? await Task.sleep(for: .milliseconds(200))
+        check(URLSession.sent("batch") == coverBatches, "a cover on its card is not asked for again")
+
+        // A warnings read that failed is not remembered as "no warnings".
+        let unread = await store.warnings(for: "warned-title")
+        URLSession.warnings = Data(#"[{"resource_endpoint":"warned-title/p1","sensitive_flags":["dead_body"]}]"#.utf8)
+        let read = await store.warnings(for: "warned-title")
+        check(unread.isEmpty && read == ["warned-title/p1": ["dead_body"]], "a failed warnings read is asked again")
+        URLSession.warnings = nil
+        let keptWarnings = await store.warnings(for: "warned-title")
+        check(keptWarnings == read, "warnings once read are kept")
         #endif
     }
 }

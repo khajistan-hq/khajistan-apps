@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// Khajistan Transmission: one station, as many channels as the schedule names (seven since
 /// 2026-11-04). A channel is tuned and the clock says what is
@@ -44,6 +45,8 @@ final class TransmissionStore {
     /// When `programming` landed, in system uptime, and whether a fetch is refreshing a held one.
     @ObservationIgnored private var fetchedAt: TimeInterval?
     @ObservationIgnored private var refreshing = false
+    /// The month held was opened by the preview password.
+    @ObservationIgnored private var gated = false
     /// How long a month's schedule is trusted before it is fetched again.
     static let scheduleMaxAge: TimeInterval = 30 * 60
     /// Bumped by every schedule fetch. An answer that arrives under an older number belongs to a
@@ -63,6 +66,8 @@ final class TransmissionStore {
     private struct Reply {
         let data: Data
         let status: Int
+        /// The preview password it was asked for with, nil for an answer anyone gets.
+        var password: String? = nil
     }
 
     init(auth: AuthStore) {
@@ -72,6 +77,12 @@ final class TransmissionStore {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpAdditionalHeaders = ["User-Agent": KJConfig.userAgent]
         urlSession = URLSession(configuration: config)
+        // The lock screen's and the headphones' Play join the channel live, as the button on screen does.
+        // Their one button pauses a channel that is still joining, rather than join it again.
+        for held in [playerA, playerB] {
+            held.playInstead = { [weak self] in self?.playFromRemote() }
+            held.isJoining = { [weak self] in self?.isJoining ?? false }
+        }
         _ = auth.observeAccess { [weak self] in self?.accessDidChange() }
     }
 
@@ -137,7 +148,9 @@ final class TransmissionStore {
     /// measured length (owner, 2026-11-19: "total automatic hours of programming"). The website's
     /// landing page reads the same sum out of transmission-summary.json.
     var programmeHours: Int? {
-        programming.map { Int($0.programmes.values.reduce(0) { $0 + ($1.seconds ?? 0) } / 3600) }
+        programming.flatMap { p in
+            Int(exactly: (p.programmes.values.reduce(0) { $0 + ($1.seconds ?? ($1.nominal_minutes ?? 0) * 60) } / 3600).rounded(.down))
+        }
     }
 
     /// What the clock puts on a channel at a moment. Nil when nothing is on it, or no schedule is held.
@@ -212,6 +225,7 @@ final class TransmissionStore {
                     forHTTPHeaderField: "Authorization"
                 )
                 reply = try await send(request)
+                reply.password = password
             }
         } catch {
             guard gen == scheduleGeneration else { return }
@@ -219,14 +233,19 @@ final class TransmissionStore {
             return
         }
         guard gen == scheduleGeneration else { return }
+        // Asked for with a password changed since: asked again with the one held now.
+        if let used = reply.password, used != auth.previewPassword {
+            await fetchSchedule(month: monthKey, generation: gen)
+            return
+        }
         switch reply.status {
         case 200:
             break
         case 401:
-            dropSchedule(.needsPreviewPassword(auth.previewPassword == nil ? nil : "That password did not open the schedule."))
+            dropSchedule(.needsPreviewPassword(auth.previewPassword == nil ? nil : "That password did not open the schedule."), refused: true)
             return
         case 404:
-            dropSchedule(.noSchedule)
+            dropSchedule(.noSchedule, refused: true)
             return
         default:
             dropSchedule(.failed("The schedule returned HTTP \(reply.status)."))
@@ -244,7 +263,12 @@ final class TransmissionStore {
             return
         }
         guard gen == scheduleGeneration else { return }
+        if let used = reply.password, used != auth.previewPassword {   // changed while it decoded
+            await fetchSchedule(month: monthKey, generation: gen)
+            return
+        }
         programming = decoded
+        gated = reply.password != nil
         month = monthKey
         schedule = .ready
         fetchedAt = ProcessInfo.processInfo.systemUptime
@@ -252,12 +276,24 @@ final class TransmissionStore {
     }
 
     /// A fetch that ended without a schedule: nothing is held, and the page says why.
-    private func dropSchedule(_ state: ScheduleState) {
+    private func dropSchedule(_ state: ScheduleState, refused: Bool = false) {
         // A failed refresh keeps the schedule already on screen; it is tried again next time.
-        if refreshing, programming != nil { refreshing = false; return }
+        // An answer that withdraws it (401, 404) does not: the month held is not served on.
+        if refreshing, programming != nil, !refused { refreshing = false; return }
+        refreshing = false
         programming = nil
         month = nil
         schedule = state
+    }
+
+    /// The preview password was changed or cleared: a month it opened goes with it and is asked for
+    /// again at once, and what was up from it tunes again. A month anyone can read stays, and what
+    /// plays from it plays on.
+    func previewPasswordDidChange() {
+        guard gated, programming != nil else { return }
+        dropSchedule(.idle, refused: true)
+        Task { await loadSchedule() }
+        accessDidChange()
     }
 
     // MARK: - Tuning
@@ -265,11 +301,12 @@ final class TransmissionStore {
     /// Joins a channel where the clock says it has got to. The schedule is fetched first when it
     /// is not held for the current station month, so a month that has turned is picked up here.
     /// Needing a sign-in and failing are phases the player shows, not errors.
-    func tune(channel: Int) async {
+    /// `keepingCard` leaves the lock screen's card up until the new programme takes it over.
+    func tune(channel: Int, keepingCard: Bool = false) async {
         channelNumber = channel
         let gen = beginTune()
-        player.stop()
-        behind.stop()
+        player.stop(keepingCard: keepingCard)
+        behind.stop(keepingCard: keepingCard)
         phase = .tuning
         await loadSchedule()
         guard gen == generation else { return }
@@ -302,6 +339,9 @@ final class TransmissionStore {
     /// Cancel pending carriers as well as AV playback. A late URL must not undo Pause.
     func pause() {
         _ = beginTune()
+        // The lock screen and the headphones reach a file playing out its crossfade until the next
+        // one starts: paused with the channel, it keeps its card there and their Play is heard.
+        if behind.releasing { behind.pause() }
         player.pause()
     }
 
@@ -339,7 +379,7 @@ final class TransmissionStore {
             return
         }
         guard let url = await carrier(for: route, generation: gen) else { return }
-        guard gen == generation else { return }
+        guard gen == generation, !holdForPause() else { return }
         player.mayCross = { [weak self] in self?.crossesNow() ?? false }
         player.onEnded = { [weak self] in
             Task { @MainActor in
@@ -352,10 +392,51 @@ final class TransmissionStore {
         phase = .onAir(air)
     }
 
+    /// Play from outside the app, whatever paused the channel. Not once it was stopped or is asking
+    /// for a sign-in: then only the screen starts it.
+    private func playFromRemote() {
+        switch phase {
+        case .onAir, .tuning: break
+        default: return
+        }
+        // Held from here, before the old file is stopped: a paused app may have been suspended, and
+        // would be again before the schedule, the address and the first sound are in.
+        let awake = AwakeHold()
+        Task {
+            await tune(channel: channelNumber, keepingCard: true)
+            switch phase {
+            case .onAir, .tuning: break
+            // Nothing came on (off air, a failure, a sign-in): the card goes with the programme.
+            default: player.stop(); behind.stop()
+            }
+            await player.settled(within: .seconds(30))
+            awake.end()
+        }
+    }
+
+    /// A programme is on its way and nobody has paused it.
+    private var isJoining: Bool {
+        (phase == .tuning || player.state == .tuning) && playerA.state != .paused && playerB.state != .paused
+    }
+
+    /// Whether Pause was pressed while the next programme was on its way; if so the channel is held.
+    /// The lock screen's Pause goes to the player that last started, not to `pause()`, so the
+    /// generation does not move. The file under it has ended, so Play joins the channel live.
+    private func holdForPause() -> Bool {
+        guard playerA.pausedByViewer || playerB.pausedByViewer else { return false }
+        player.state = .paused
+        return true
+    }
+
     /// The file ended: the next programme of the same channel starts at its own beginning,
     /// as it does on air. With nothing following, the channel is off air until it returns.
     func handover() async {
-        guard case .onAir(let current) = phase, let p = programming else { return }
+        guard case .onAir(let current) = phase, !holdForPause() else { return }
+        // The month was withdrawn under the programme (dropSchedule): tuning asks again and says why.
+        guard let p = programming else {
+            await tune(channel: channelNumber)
+            return
+        }
         let now = ServerClock.now()
         if let month, month != StationClock.stationMonth(now) {
             await tune(channel: channelNumber)
@@ -367,7 +448,7 @@ final class TransmissionStore {
         if let wait = StationClock.monthHandoverWait(after: current, at: now) {
             let gen = generation
             try? await Task.sleep(for: .seconds(wait + 0.05))   // a hair past the turn
-            guard gen == generation, case .onAir = phase else { return }
+            guard gen == generation, case .onAir = phase, !holdForPause() else { return }
             await tune(channel: channelNumber)
             return
         }
@@ -508,6 +589,19 @@ final class TransmissionStore {
         let title = air.programme?.title ?? ""
         if !title.isEmpty { return title }
         return air.show?.name ?? "Khajistan Transmission"
+    }
+}
+
+/// Keeps the app awake in the background until `end()`, or until iOS says the time is up.
+@MainActor final class AwakeHold {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() { id = UIApplication.shared.beginBackgroundTask(withName: "Join Transmission") { self.end() } }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 

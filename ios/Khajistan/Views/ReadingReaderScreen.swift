@@ -87,7 +87,12 @@ struct ReadingReaderScreen: View {
         default: return true
         }
     }
-    private var marks: [Int] { model.library.pageMarks(title: title.slug, issue: issue.key) }
+    /// The keys this issue's marks were kept under: its own, and the one it had before the
+    /// catalogue moved it in its title.
+    private var markKeys: Set<String> {
+        Set(model.library.pageMarks.filter { $0.title == title.slug }.map(\.issue)).filter { title.issue(key: $0)?.key == issue.key }
+    }
+    private var marks: [Int] { Set(markKeys.flatMap { model.library.pageMarks(title: title.slug, issue: $0) }).sorted() }
     private var marked: Bool { marks.contains(position) }
 
     var body: some View {
@@ -291,7 +296,7 @@ struct ReadingReaderScreen: View {
                 .accessibilityIdentifier("rrPagesButton")
             }
             if phase == .page {
-                Button { model.togglePageMark(title: title.slug, issue: issue.key, page: position) } label: {
+                Button { toggleMark() } label: {
                     Image(systemName: marked ? "bookmark.fill" : "bookmark").font(.body).frame(width: 44, height: 44)
                 }
                 .buttonStyle(HouseButtonStyle(padding: EdgeInsets()))
@@ -725,6 +730,12 @@ struct ReadingReaderScreen: View {
     private func jump(to page: Int) {
         if page != position { jumpedFrom = position }
         show(page)
+    }
+
+    /// Marks the page, or takes off every mark it has, whichever key each was kept under.
+    private func toggleMark() {
+        let held = markKeys.filter { model.library.pageMarks(title: title.slug, issue: $0).contains(position) }
+        for key in held.isEmpty ? [issue.key] : held { model.togglePageMark(title: title.slug, issue: key, page: position) }
     }
 
     /// Only a page the server let this viewer read is remembered as a place to come back to.

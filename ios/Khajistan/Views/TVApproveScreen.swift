@@ -119,11 +119,12 @@ struct TVApproveScreen: View {
             return
         }
         #endif
-        guard let token = try? await model.auth.validAccessToken(),
-              let request = TVSignIn.peekRequest(code: code, accessToken: token) else {
-            note = "Sign in on this phone first."
+        let token: String
+        do { token = try await model.auth.validAccessToken() } catch {
+            note = Self.noToken(error)
             return
         }
+        guard let request = TVSignIn.peekRequest(code: code, accessToken: token) else { return }
         let (data, status) = await send(request)
         guard status == 200, let pending = try? JSONDecoder().decode(TVSignIn.Pending.self, from: data) else {
             note = Self.refusal(status, data)
@@ -144,11 +145,12 @@ struct TVApproveScreen: View {
             return
         }
         #endif
-        guard let token = try? await model.auth.validAccessToken(),
-              let request = TVSignIn.approveRequest(code: code, accessToken: token) else {
-            note = "Sign in on this phone first."
+        let token: String
+        do { token = try await model.auth.validAccessToken() } catch {
+            note = Self.noToken(error)
             return
         }
+        guard let request = TVSignIn.approveRequest(code: code, accessToken: token) else { return }
         let (data, status) = await send(request)
         guard status == 200 else {
             note = Self.refusal(status, data)
@@ -160,8 +162,14 @@ struct TVApproveScreen: View {
     }
 
     private func send(_ request: URLRequest) async -> (Data, Int) {
-        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return (Data(), 0) }
+        guard let (data, response) = try? await SupabaseRoute.data(for: request, session: .shared) else { return (Data(), 0) }
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    /// Why there was no token to send: only a refused or missing session (AuthError) asks for a
+    /// sign-in. A network failure left the session as it was.
+    static func noToken(_ error: Error) -> String {
+        error is AuthError ? "Sign in on this phone first." : refusal(0, Data())
     }
 
     /// The function's refusals in plain words. A 404 from the platform itself (the function not

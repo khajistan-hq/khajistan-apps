@@ -7,7 +7,8 @@ import Foundation
 /// into its own session at /auth/v1/verify. No password crosses between the devices.
 /// Shared by the two apps (linked into the phone), so it is Foundation only.
 enum TVSignIn {
-    static let function = KJConfig.supabase.appendingPathComponent("functions/v1/tv-sign-in")
+    /// Read each time: the route can change while the app runs (SupabaseRoute).
+    static var function: URL { KJConfig.supabase.appendingPathComponent("functions/v1/tv-sign-in") }
     /// The alphabet the function draws codes from: no vowels, no look-alikes.
     static let alphabet = "CDFGHJKMNPQRTVWXYZ234679"
     static let codeLength = 8

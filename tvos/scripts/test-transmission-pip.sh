@@ -46,3 +46,6 @@ PY
 # A race here once crashed CI with a leaked `send` continuation and a segfault (exit 139).
 swiftc -swift-version 5 -sanitize=thread "$output_dir/main.swift" -o "$output_dir/pip-tests"
 TSAN_OPTIONS=halt_on_error=1 "$output_dir/pip-tests"
+sh tvos/scripts/test-transmission-handover.sh
+KJ_TRANSMISSION_TEST_PLATFORMS=tvos sh tvos/scripts/test-transmission-store.sh
+sh tvos/scripts/test-pip-window.sh

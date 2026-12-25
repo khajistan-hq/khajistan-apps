@@ -83,6 +83,8 @@ final class TransmissionStore {
     @ObservationIgnored private var refreshing = false
     /// The preview password that opened the month held; nil for a month anyone can read.
     @ObservationIgnored private var gatedBy: String?
+    /// The same for the month after: it goes with that month when the clock turns.
+    @ObservationIgnored private var nextGatedBy: String?
     /// How long a month's schedule is trusted before it is fetched again.
     static let scheduleMaxAge: TimeInterval = 30 * 60
     /// Bumped by every schedule fetch. An answer that arrives under an older number belongs to a
@@ -249,7 +251,9 @@ final class TransmissionStore {
         let epoch = nextEpoch
         let url = Transmission.scheduleURL(month: key)
         guard var reply = try? await send(URLRequest(url: url)) else { return false }
+        var used: String?
         if reply.status == 401, let password = auth.previewPassword {
+            used = password
             var request = URLRequest(url: url)
             request.setValue(Transmission.basicAuthorization(user: KJConfig.previewUser, password: password),
                              forHTTPHeaderField: "Authorization")
@@ -261,8 +265,9 @@ final class TransmissionStore {
         guard let decoded = try? await Task.detached(priority: .userInitiated, operation: {
             try JSONDecoder().decode(Programming.self, from: body)
         }).value, StationClock.stationMonth(StationClock.monthEnd(decoded)?.addingTimeInterval(-1) ?? .distantPast) == key,
-              epoch == nextEpoch else { return false }
+              epoch == nextEpoch, used == nil || used == auth.previewPassword else { return false }
         nextProgramming = decoded
+        nextGatedBy = used
         nextFetchedAt = ProcessInfo.processInfo.systemUptime
         return true
     }
@@ -305,6 +310,7 @@ final class TransmissionStore {
            StationClock.monthEnd(next).map({ StationClock.stationMonth($0.addingTimeInterval(-1)) }) == monthKey {
             scheduleGeneration += 1
             programming = next
+            gatedBy = nextGatedBy
             nextProgramming = nil
             month = monthKey
             schedule = .ready
@@ -475,6 +481,7 @@ final class TransmissionStore {
     /// The preview password was changed or cleared: a month it opened goes with it, and the month
     /// after, and is asked for again at once. A month anyone can read stays.
     private func dropGatedSchedule() {
+        if nextProgramming != nil, let nextGatedBy, nextGatedBy != auth.previewPassword { nextProgramming = nil }
         guard programming != nil, let gatedBy, gatedBy != auth.previewPassword else { return }
         dropSchedule(.idle, refused: true)
         Task { await loadSchedule() }

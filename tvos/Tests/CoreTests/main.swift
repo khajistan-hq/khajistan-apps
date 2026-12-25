@@ -5796,9 +5796,14 @@ func chatModerationPlan() throws {
 /// A chat room's server: two lines, the moderation changes the test sets, and line 8 held back
 /// until `release()`, so a report can land while a poll waits for it.
 final class StubChatProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var states = "[]"
-    nonisolated(unsafe) static var holds = false
-    nonisolated(unsafe) static var held: StubChatProtocol?
+    // Set on the test's thread and read on URLSession's own: every access goes through the lock.
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _states = "[]"
+    nonisolated(unsafe) private static var _holds = false
+    nonisolated(unsafe) private static var _held: StubChatProtocol?
+    static var states: String { get { lock.withLock { _states } } set { lock.withLock { _states = newValue } } }
+    static var holds: Bool { get { lock.withLock { _holds } } set { lock.withLock { _holds = newValue } } }
+    static var isHeld: Bool { lock.withLock { _held != nil } }
     static let line = { (id: Int) in
         "{\"id\":\(id),\"room_slug\":\"khajistan\",\"author_id\":\"\(user)\",\"author_handle\":\"a\",\"body\":\"x\",\"kind\":\"text\",\"created_at\":\"2026-12-25T09:00:00Z\"}"
     }
@@ -5814,12 +5819,16 @@ final class StubChatProtocol: URLProtocol, @unchecked Sendable {
             if url.contains("chat_message_state") { answer(200, Self.states)
             } else if url.contains("id=eq.7") { answer(200, "[\(Self.line(7))]")
             } else if url.contains("id=eq.8") {
-                if Self.holds { Self.held = self } else { answer(200, "[\(Self.line(8))]") }
+                let waits = Self.lock.withLock { if Self._holds { Self._held = self }; return Self._holds }
+                if !waits { answer(200, "[\(Self.line(8))]") }
             } else if url.contains("id=gt.") { answer(200, "[]")
             } else { answer(200, "[\(Self.line(8)),\(Self.line(7))]") }
         }
     }
-    static func release() { holds = false; held?.answer(200, "[\(line(8))]"); held = nil }
+    static func release() {
+        let waiting = lock.withLock { defer { _holds = false; _held = nil }; return _held }
+        waiting?.answer(200, "[\(line(8))]")   // outside the lock: the client calls back
+    }
     private func answer(_ status: Int, _ body: String) {
         let reply = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
@@ -5861,8 +5870,8 @@ func aRestoreOnTheWayDoesNotUndoAReportOrADelete() throws {
             // A line sent polls at once: that poll stops at line 8's fetch, with line 7's restore in hand.
             let poll = Task { await feed.send("hello", handle: "a") }
             let limit = Date().addingTimeInterval(5)
-            while StubChatProtocol.held == nil, Date() < limit { try await Task.sleep(for: .milliseconds(5)) }
-            try expect(StubChatProtocol.held != nil, "the poll reached line 8")
+            while !StubChatProtocol.isHeld, Date() < limit { try await Task.sleep(for: .milliseconds(5)) }
+            try expect(StubChatProtocol.isHeld, "the poll reached line 8")
             if deletes {
                 let deleted = await feed.delete(mine)
                 try expect(deleted, "deleted")

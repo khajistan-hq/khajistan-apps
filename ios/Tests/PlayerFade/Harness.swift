@@ -69,13 +69,13 @@ struct FadeHarness {
             await started(player, name)
             let back = player.player.volume
             var top = back
-            _ = await wait(15, {
+            let reached = await wait(15, {
                 top = max(top, player.player.volume)
                 return player.player.currentTime().seconds >= quietAt
             })
             let end = player.player.volume
             report(left > 0.3 && kept == left && back > 0.2, "\(name): Play keeps the sound the Pause left (\(left) at the Pause, \(back) after Play)")
-            report(top <= left + 0.001 && end < 0.2, "\(name): and it falls the rest of the way (highest \(top), \(end) at \(quietAt) s)")
+            report(reached && top <= left + 0.001 && end < 0.2, "\(name): and it falls the rest of the way (highest \(top), \(end) at \(player.player.currentTime().seconds) s of \(quietAt) s)")
         }
 
         // The file's own fade-out.

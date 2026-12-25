@@ -53,6 +53,8 @@ final class Watch {
     var signed = ["viewer": (url: URL(string: "https://example.invalid/old")!, until: Date.distantFuture)]
     var generation = 0
     private(set) var accessRevision = 0
+    /// The month held is test-transmission-store.sh's business.
+    func dropGatedSchedule() {}
     // PRODUCTION_STOP
     // PRODUCTION_BEGIN_TUNE
     // PRODUCTION_ACCESS_INVALIDATION

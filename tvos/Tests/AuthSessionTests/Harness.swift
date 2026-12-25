@@ -2,7 +2,15 @@
 import Foundation
 
 enum SupabaseRoute {
-    static let base = URL(string: "https://auth-test.invalid")!
+    nonisolated(unsafe) static var base = URL(string: "https://auth-test.invalid")!
+    /// What the route's own send was given, and the answers it hands back, in order.
+    @MainActor static var sent: [URLRequest] = []
+    @MainActor static var answers: [(Int, String)] = []
+    @MainActor static func data(for request: URLRequest, session: URLSession) async throws -> (Data, URLResponse) {
+        sent.append(request)
+        let (code, body) = answers.isEmpty ? (404, "") : answers.removeFirst()
+        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!)
+    }
     static func url(_ path: String) -> URL? { URL(string: base.absoluteString + path) }
 }
 @MainActor enum Keychain {
@@ -15,6 +23,10 @@ enum SupabaseRoute {
     static var pending: [(URLRequest, CheckedContinuation<(Data, URLResponse), Error>)] = []
     static var hasFactor = false
     static var logouts: [String] = []
+    /// Set to hold the factor lookup's answer back until it is resumed.
+    static var holdsUser = false
+    static var user: CheckedContinuation<Void, Never>?
+    static let shared = URLSession(configuration: .ephemeral)
     init(configuration: URLSessionConfiguration) {}
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         if request.url!.path.hasSuffix("logout") {
@@ -23,6 +35,7 @@ enum SupabaseRoute {
         }
         // Answer setup requests at once so each race suspends only the response under test.
         if request.httpMethod == "GET" && request.url!.path.hasSuffix("/auth/v1/user") {
+            if Self.holdsUser { await withCheckedContinuation { Self.user = $0 } }
             let body = Self.hasFactor ? #"{"factors":[{"id":"factor-a","factor_type":"totp","status":"verified"}]}"# : #"{"factors":[]}"#
             return (Data(body.utf8),HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
@@ -31,12 +44,41 @@ enum SupabaseRoute {
         }
         return try await withCheckedThrowingContinuation { Self.pending.append((request,$0)) }
     }
-    static func release(_ user: String, code: Int = 200) {
+    /// A code of 400 or more answers as the auth server refuses a refresh token.
+    static func release(_ user: String, code: Int = 200, token: String? = nil) {
+        if code >= 400 { return answer(code, #"{"code":400,"error_code":"refresh_token_not_found","msg":"Invalid Refresh Token: Refresh Token Not Found"}"#) }
         let (request, waiter) = pending.removeFirst()
-        let object: [String: Any] = ["access_token":"token-"+user,"refresh_token":"refresh-"+user,"expires_in":3600,"user":["id":user,"email":user+"@example.invalid"]]
+        let object: [String: Any] = ["access_token":token ?? "token-"+user,"refresh_token":"refresh-"+user,"expires_in":3600,"user":["id":user,"email":user+"@example.invalid"]]
         waiter.resume(returning:(try! JSONSerialization.data(withJSONObject:object),HTTPURLResponse(url:request.url!,statusCode:code,httpVersion:nil,headerFields:nil)!))
     }
 }
+extension URLSession {
+    static func answer(_ code: Int, _ body: String) {
+        let (request, waiter) = pending.removeFirst()
+        waiter.resume(returning:(Data(body.utf8),HTTPURLResponse(url:request.url!,statusCode:code,httpVersion:nil,headerFields:nil)!))
+    }
+}
+/// The sign-in screens' own asking, lifted from the views by the script.
+@MainActor struct ScreenModel { let auth: AuthStore }
+#if AUTH_TVOS
+@MainActor final class PhoneProbe {
+    let model: ScreenModel
+    var phase: Phase = .asking
+    var gaveUp = false, done = false
+    init(_ auth: AuthStore) { model = ScreenModel(auth: auth) }
+    func usePassword(_ unavailable: Bool) { gaveUp = true }
+    func signedIn() async { done = true }
+    // PRODUCTION_PHONE_SIGN_IN
+}
+#else
+@MainActor final class ApproveProbe {
+    let model: ScreenModel
+    var typed = "QRT4-MXZ7", note: String?, busy = false
+    var phase: Phase = .entering
+    init(_ auth: AuthStore) { model = ScreenModel(auth: auth) }
+    // PRODUCTION_TV_APPROVE
+}
+#endif
 struct Failure: Error { let message: String }
 @MainActor func check(_ condition: @autoclosure () -> Bool, _ text: String) throws {
     if !condition() { throw Failure(message:text) }
@@ -107,6 +149,85 @@ struct Failure: Error { let message: String }
         try check(ended == 1,"a refused refresh reports the session ended")
         await shared.signOut()
         try check(shared.previewPassword == nil && Keychain.read("preview") == nil,"sign-out clears the preview password")
+        // Only the auth server's own refusal ends the session: a page or a gateway's answer does not.
+        for (code, body) in [(200,"<html>Welcome to the hotel Wi-Fi</html>"),(200,"{}"),(403,"<html>Attention Required! | Cloudflare</html>"),
+                             (404,"<html>Not found</html>"),(401,"Authentication required."),
+                             (401,#"{"message":"Invalid API key","hint":"Double check your Supabase `anon` key."}"#),
+                             (409,#"{"code":409,"error_code":"conflict","msg":"Too many concurrent token refresh requests"}"#),
+                             (429,#"{"code":429,"error_code":"over_request_rate_limit","msg":"Request rate limit reached"}"#),(503,"")] {
+            let kept=try store()
+            let asked=Task { () -> Error? in do { _ = try await kept.validAccessToken(); return nil } catch { return error } }
+            try await waitRequest();URLSession.answer(code,body)
+            let error=await asked.value
+            try check(kept.session?.userId == "a" && Keychain.read("session") != nil && error is AuthStoreError,"a \(code) that is not the auth server's refusal keeps the session: \(body.prefix(40))")
+        }
+        for body in [#"{"code":400,"error_code":"validation_failed","msg":"Refresh token is not valid"}"#,
+                     #"{"error":"invalid_grant","error_description":"Invalid Refresh Token: Already Used"}"#] {
+            let out=try store()
+            let asked=Task { () -> Error? in do { _ = try await out.validAccessToken(); return nil } catch { return error } }
+            try await waitRequest();URLSession.answer(400,body)
+            let error=await asked.value
+            try check(out.session == nil && Keychain.read("session") == nil && error is AuthError,"the auth server's refusal signs out: \(body.prefix(60))")
+        }
+        // A factor lookup answered after the code was accepted does not ask for the code again.
+        do {
+            URLSession.hasFactor = true
+            func jwt(_ aal: String) -> String { "h." + Data(#"{"aal":"\#(aal)"}"#.utf8).base64EncodedString().replacingOccurrences(of:"=",with:"") + ".s" }
+            let late=try store()
+            let login=Task { try await late.signIn(email:"a@example.invalid",password:"fixture") }
+            try await waitRequest();URLSession.release("a",token:jwt("aal1"));try await login.value
+            URLSession.holdsUser = true
+            let lookup=Task { await late.rearmCode() }
+            for _ in 0..<100 where URLSession.user == nil { try await Task.sleep(for:.milliseconds(5)) }
+            let code=Task { try await late.verifyCode("123456") }
+            try await waitRequest();URLSession.release("a",token:jwt("aal2"));try await code.value
+            try check(late.session?.assurance == "aal2" && late.pendingFactorId == nil && URLSession.user != nil,"the code is accepted while a lookup is out")
+            URLSession.holdsUser = false;URLSession.user?.resume();URLSession.user = nil;await lookup.value
+            try check(late.pendingFactorId == nil,"a late factor lookup does not ask an aal2 session for a code")
+            URLSession.hasFactor = false
+        }
+        // Signing in on a TV goes by the route in force now, with the route's own second try.
+        SupabaseRoute.sent = []
+        _ = TVSignIn.startRequest()
+        let direct = SupabaseRoute.base
+        SupabaseRoute.base = URL(string: "https://proxy-test.invalid/sb")!
+        try check(TVSignIn.startRequest().url?.absoluteString == "https://proxy-test.invalid/sb/functions/v1/tv-sign-in","the TV sign-in follows a route that changed")
+        SupabaseRoute.base = direct
+        #if AUTH_TVOS
+        do {
+            let phone=PhoneProbe(try store(expiresAt:Date().addingTimeInterval(3600)))
+            let device=String(repeating:"d",count:43)
+            SupabaseRoute.answers = [(200,#"{"device_code":"\#(device)","user_code":"QRT4-MXZ7","verification_uri":"https://a.invalid","verification_uri_complete":"https://a.invalid?code=QRT4-MXZ7","interval":2,"expires_in":600}"#),
+                                     (200,#"{"status":"expired"}"#)]
+            let asking=Task { await phone.run() }
+            for _ in 0..<2000 where SupabaseRoute.sent.count < 2 && URLSession.pending.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+            try check(SupabaseRoute.sent.count == 2 && URLSession.pending.isEmpty,"the TV asks for its code and its approval on the route")
+            await asking.value
+            try check(phone.phase == .expired && !phone.gaveUp,"and reads both answers")
+        }
+        #else
+        for step in ["peek","approve"] {
+            func ask(_ probe: ApproveProbe) async { if step == "peek" { await probe.peek() } else { await probe.approve("QRT4MXZ7") } }
+            // An expired token and a server fault, then no network: not a reason to sign in.
+            for offline in [false,true] {
+                let away=ApproveProbe(try store())
+                let asking=Task { await ask(away) };try await waitRequest()
+                if offline { URLSession.pending.removeFirst().1.resume(throwing:URLError(.notConnectedToInternet)) } else { URLSession.answer(503,"") }
+                await asking.value
+                try check(away.note == "No connection. Try again." && away.model.auth.session != nil,"\(step): a failed refresh says there is no connection (said: \(away.note ?? "nothing"))")
+            }
+            let refusedHere=ApproveProbe(try store())
+            let asking=Task { await ask(refusedHere) };try await waitRequest();URLSession.release("a",code:400);await asking.value
+            try check(refusedHere.note == "Sign in on this phone first.","\(step): a refused session asks for a sign-in")
+            SupabaseRoute.sent = [];SupabaseRoute.answers = [(200,#"{"device_label":"Apple TV","created_at":"2026-12-25T00:00:00Z","expires_at":"2026-12-25T00:10:00Z","same_network":true}"#)]
+            let here=ApproveProbe(try store(expiresAt:Date().addingTimeInterval(3600)))
+            let sending=Task { await ask(here) }
+            for _ in 0..<2000 where SupabaseRoute.sent.isEmpty && URLSession.pending.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+            try check(SupabaseRoute.sent.count == 1 && URLSession.pending.isEmpty,"\(step): the phone asks on the route")
+            await sending.value
+            try check(here.note == nil && here.phase != .entering,"\(step): and reads the answer")
+        }
+        #endif
         // A delayed MFA response must not undo logout or a newer login, including the same user.
         URLSession.hasFactor = true
         for replacement in ["logout", "a", "b", "none"] {
@@ -181,6 +302,6 @@ struct Failure: Error { let message: String }
             try check(racing.session?.userId == "b" && kept?.userId == "b","a late sign-out cannot replace a new sign-in")
             try check(URLSession.logouts == ["Bearer token-a"],"a late sign-out logs out the old session only")
         }
-        print("PASS sixteen actual AuthStore scenarios; no external network")
+        print("PASS actual AuthStore and TV sign-in scenarios; no external network")
     }
 }

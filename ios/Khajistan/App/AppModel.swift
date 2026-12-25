@@ -203,6 +203,7 @@ final class AppModel {
             // may be one the public dial does not carry, so it is turned off; one from the public
             // dial plays on.
             guard let self else { return }
+            self.transmission.previewPasswordDidChange()
             if self.receiver.credentialDidChange(), case .live = self.tuner.source { self.tuner.stop() }
         }
         refreshSkin()

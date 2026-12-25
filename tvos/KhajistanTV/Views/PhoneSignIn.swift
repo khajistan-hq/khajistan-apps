@@ -128,7 +128,7 @@ struct PhoneSignInPanel: View {
             return
         }
         #endif
-        guard let (data, response) = try? await URLSession.shared.data(for: TVSignIn.startRequest()),
+        guard let (data, response) = try? await SupabaseRoute.data(for: TVSignIn.startRequest(), session: .shared),
               (response as? HTTPURLResponse)?.statusCode == 200, let start = TVSignIn.start(from: data) else {
             // The function is not live yet, or the network is down: the password form, saying why.
             if !Task.isCancelled { usePassword(true) }
@@ -146,7 +146,7 @@ struct PhoneSignInPanel: View {
             // one is cut at ten seconds, so the countdown's end is never held up behind it.
             var poll = TVSignIn.pollRequest(deviceCode: start.device_code)
             poll.timeoutInterval = 10
-            guard let (data, response) = try? await URLSession.shared.data(for: poll),
+            guard let (data, response) = try? await SupabaseRoute.data(for: poll, session: .shared),
                   (response as? HTTPURLResponse)?.statusCode == 200, let answer = TVSignIn.poll(from: data) else { continue }
             switch answer {
             case .pending: continue

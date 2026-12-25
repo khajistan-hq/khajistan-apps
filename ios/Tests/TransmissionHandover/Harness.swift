@@ -15,9 +15,9 @@ import Foundation
     func pause() { pausedByViewer = true; state = .paused }
     func resume() {
         pausedByViewer = false
-        if let playInstead { self.playInstead = nil; playInstead() }
+        if state != .playing { playInstead?() }
     }
-    func stop() { state = .idle; pausedByViewer = false; playInstead = nil }
+    func stop() { state = .idle; pausedByViewer = false }
     func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, fadeOut: Double?, fadeInOver: Double?, endTail: Double?, cross: Double?) {
         self.url = url
         state = .playing
@@ -43,7 +43,7 @@ enum ServerClock { static func now() -> Date { Date() } }
     static func following(_ air: OnAir, in p: Int, at now: Date) -> OnAir? { onAir("https://example.invalid/next") }
 }
 @MainActor final class TransmissionStore {
-    enum Phase { case idle, onAir(OnAir), failed(String) }
+    enum Phase { case idle, tuning, onAir(OnAir), failed(String) }
     var phase = Phase.onAir(onAir("https://example.invalid/first"))
     let programming: Int? = 1
     let month: String? = "month"
@@ -64,6 +64,9 @@ enum ServerClock { static func now() -> Date { Date() } }
     func goOffAir(_ p: Int, channelId: String?, at date: Date, generation gen: Int) {}
     func crossesNow() -> Bool { false }
     func nowPlayingTitle(_ air: OnAir) -> String { "" }
+    init() {
+        // PRODUCTION_REMOTE_HOOK
+    }
     // PRODUCTION_PAUSE
     // PRODUCTION_PLAY
     // PRODUCTION_HANDOVER
@@ -119,9 +122,12 @@ await Task { @MainActor in
     onScreen.player.resume()
     let rejoined = await until { onScreen.tuned == 1 }
     report(askedAgain && onScreen.player.url == nil && rejoined, "a Pause on screen between programmes: the lock screen's Play joins live")
+    // Inside a programme too: a transmission is joined where the clock has got to, not gone on with.
     let midFile = TransmissionStore()
     midFile.pause()
-    report(midFile.player.playInstead == nil, "and a Pause inside a programme goes on from there")
+    midFile.player.resume()
+    let midJoined = await until { midFile.tuned == 1 }
+    report(midJoined, "and a Pause inside a programme: the lock screen's Play joins live")
 
     let month = TransmissionStore()
     StationClock.wait = 0.2

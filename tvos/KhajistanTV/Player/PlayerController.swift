@@ -301,6 +301,7 @@ final class PlayerController {
     private func letGo(over seconds: Double) {
         releasing = true
         fadingOut = true
+        fadeOutEnd = player.currentTime().seconds + seconds
         fadeInPending = false
         let gen = generation
         let done = ContinuousClock.now + .seconds(seconds) + .milliseconds(100)

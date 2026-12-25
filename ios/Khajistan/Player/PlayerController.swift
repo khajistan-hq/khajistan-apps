@@ -28,7 +28,8 @@ final class PlayerController {
     /// The viewer pressed Pause, on screen or on the lock screen, and has not pressed Play since.
     /// `state` cannot say this: the end of a file reads as paused too.
     @ObservationIgnored private(set) var pausedByViewer = false
-    /// What Play does when the file under a Pause has ended (TransmissionStore), once.
+    /// What Play does in place of going on with the file (TransmissionStore: join the channel live),
+    /// whatever paused it: the viewer, a call, headphones pulled out. Nil goes on with the file.
     @ObservationIgnored var playInstead: (() -> Void)?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
@@ -143,7 +144,6 @@ final class PlayerController {
         let gen = generation
         wantsPlayback = true
         pausedByViewer = false
-        playInstead = nil
         state = .tuning
         timeoutTask?.cancel()
         removeItemObservers()
@@ -290,6 +290,7 @@ final class PlayerController {
     private func letGo(over seconds: Double) {
         releasing = true
         fadingOut = true
+        fadeOutEnd = player.currentTime().seconds + seconds
         fadeInPending = false
         let gen = generation
         let done = ContinuousClock.now + .seconds(seconds) + .milliseconds(100)
@@ -325,8 +326,8 @@ final class PlayerController {
 
     func resume() {
         pausedByViewer = false
-        if let playInstead {
-            self.playInstead = nil
+        // Not a Play sent while it already plays (a car's or a headset's button).
+        if let playInstead, state != .playing {
             playInstead()
             return
         }
@@ -391,7 +392,6 @@ final class PlayerController {
         releasing = false
         wantsPlayback = false
         pausedByViewer = false
-        playInstead = nil
         fadeTask?.cancel()
         fadeInPending = false
         generation += 1

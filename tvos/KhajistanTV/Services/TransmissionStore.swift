@@ -626,7 +626,8 @@ final class TransmissionStore {
             return
         }
         guard let url = await carrier(for: route, generation: gen) else { return }
-        guard gen == generation else { return }
+        // Not over a Pause pressed at a handover while the address was asked for.
+        guard gen == generation, player.state != .paused else { return }
         player.mayCross = { [weak self] in self?.crossesNow() ?? false }
         player.onEnded = { [weak self] in
             Task { @MainActor in
@@ -685,7 +686,11 @@ final class TransmissionStore {
     /// The file ended: the next programme of the same channel starts at its own beginning,
     /// as it does on air. With nothing following, the channel is off air until it returns.
     func handover() async {
-        guard case .onAir(let current) = phase, let p = programming else { return }
+        // A paused programme stays paused past its end (as resyncClock): Play joins the channel live.
+        guard player.state != .paused, case .onAir(let current) = phase, let p = programming else { return }
+        // A channel change tuning behind wins: its cut comes when it plays or its bird has gone, and
+        // a handover here would drop the change and leave that player streaming, silent.
+        guard !incoming.holdsSound || incoming.cued else { return }
         let now = Self.now()
         if let month, month != StationClock.stationMonth(now) {
             await tune(channel: channelNumber)
@@ -697,7 +702,7 @@ final class TransmissionStore {
         if let wait = StationClock.monthHandoverWait(after: current, at: now) {
             let gen = generation
             try? await Task.sleep(for: .seconds(wait + 0.05))   // a hair past the turn
-            guard gen == generation, case .onAir = phase else { return }
+            guard gen == generation, player.state != .paused, case .onAir = phase else { return }
             await tune(channel: channelNumber)
             return
         }

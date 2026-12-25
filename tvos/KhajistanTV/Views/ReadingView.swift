@@ -304,20 +304,12 @@ enum ReadingPlaces {
         var line: String { (title.issues.count > 1 ? issue.label + " \u{00B7} " : "") + "p. \(page)" }
     }
 
-    private static func ref(_ issue: RRIssue) -> String { issue.slug + "|" + issue.id }
-
     /// The issue a place names: by its slug and id (the position breaks a tie between issues that
     /// share them, as one ingested whole does), else, for an old place, by position. An issue no
     /// longer on the shelf has no place.
     static func issue(_ place: Place, in title: RRTitle) -> RRIssue? {
         guard let wanted = place.ref else { return title.issues.first { $0.index == place.issue } }
-        let same = title.issues.filter { ref($0) == wanted }
-        // One issue with that reference: it is the place's, wherever the catalogue has moved it.
-        guard same.count > 1 else { return same.first }
-        // Several share it: the position, and the label where one was kept, must both agree. A place
-        // that cannot be told apart is left out of Continue, not opened on a neighbour (2026-12-11).
-        let exact = same.filter { $0.index == place.issue && (place.label == nil || $0.label == place.label) }
-        return exact.count == 1 ? exact.first : nil
+        return title.issue(ref: wanted, at: place.issue, label: place.label)
     }
 
     static var all: [String: Place] {
@@ -329,7 +321,7 @@ enum ReadingPlaces {
     /// Page 1 of the first issue is no place to continue from; the newest forty are kept.
     static func record(title slug: String, name: String? = nil, issue: RRIssue, page: Int, at date: Date = .now) {
         var places = all
-        places[slug] = page > 1 || issue.index > 0 ? Place(issue: issue.index, page: page, date: date, ref: ref(issue), name: name, label: issue.label) : nil
+        places[slug] = page > 1 || issue.index > 0 ? Place(issue: issue.index, page: page, date: date, ref: issue.ref, name: name, label: issue.label) : nil
         let kept = places.sorted { $0.value.date > $1.value.date }.prefix(40)
         if let data = try? JSONEncoder().encode(Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })) {
             UserDefaults.standard.set(data, forKey: key)

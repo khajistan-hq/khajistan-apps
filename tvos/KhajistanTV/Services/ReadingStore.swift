@@ -55,7 +55,7 @@ final class ReadingStore {
     @ObservationIgnored private var pad4: Set<String> = []
     @ObservationIgnored private var warned: [String: [String: [String]]] = [:]
     /// A warnings read in flight, shared: a second caller waits for the answer, never for "none".
-    @ObservationIgnored private var warning: [String: Task<[String: [String]], Never>] = [:]
+    @ObservationIgnored private var warning: [String: Task<[String: [String]]?, Never>] = [:]
     @ObservationIgnored private let pages = NSCache<NSString, UIImage>()
     /// The server's answer per page and viewer, until it is asked again.
     @ObservationIgnored private var answers: [String: (answer: RRPageAnswer, until: Date)] = [:]
@@ -496,7 +496,8 @@ final class ReadingStore {
             if let probe = job.probe { paths.append(probe) }
         }
         guard let answers = await signBatch(paths, token: nil) else {
-            for job in batch { job.state.failed = true }
+            // No answer is not a refusal: the card asks again the next time it is shown.
+            for job in batch { job.state.failed = true; job.state.requested = false }
             return
         }
         // A three-digit page that is not found may be a four-digit object: one retry, then the slug is remembered.
@@ -537,7 +538,7 @@ final class ReadingStore {
                     RRPageDisk.write(data, kept, since: epoch)
                     return image
                 }.value
-                if let image { show(image, on: state, cover: job.cover) } else if state.image == nil { state.failed = true }
+                if let image { show(image, on: state, cover: job.cover) } else if state.image == nil { state.failed = true; state.requested = false }
                 if !firstCoverTimed, state.image != nil { firstCoverTimed = true; clock("first cover") }
             }
         }
@@ -640,16 +641,18 @@ final class ReadingStore {
         return RRPageMap.resolve(numbers, declared: issue.pages)
     }
 
-    /// Pages that carry a content warning, endpoint to flags. Asked once per collection; a failure means no curtain (:7822).
+    /// Pages that carry a content warning, endpoint to flags. Asked once per collection. A
+    /// failure means no curtain this time (:7822) and is not kept, so the next issue opened asks again,
+    /// as the site's rrCurtainedMap does.
     func warnings(for slug: String) async -> [String: [String]] {
         if let held = warned[slug] { return held }
-        if let running = warning[slug] { return await running.value }
-        let task = Task { await self.fetch(RRAPI.sensitiveRequest(collection: slug), decode: { RRSensitive.flags(from: $0) }) ?? [:] }
+        if let running = warning[slug] { return await running.value ?? [:] }
+        let task = Task { await self.fetch(RRAPI.sensitiveRequest(collection: slug), decode: { RRSensitive.flags(from: $0) }) }
         warning[slug] = task
         let found = await task.value
         warning[slug] = nil
-        warned[slug] = found
-        return found
+        if let found { warned[slug] = found }
+        return found ?? [:]
     }
 
     func endpoint(_ issue: RRIssue, page: Int) -> String {
@@ -670,6 +673,11 @@ final class ReadingStore {
         let result = await task.value
         // Only the entry this caller waited on: a newer request for the same page may hold the slot by now.
         if inflight[key] == task { inflight[key] = nil }
+        // A session whose token could not be refreshed was asked for as a stranger. A page open to all
+        // is shown; a refusal says nothing about this viewer, who may hold the pass (see `renew`).
+        if token == nil, auth.session != nil, case .outcome(let refusal) = result, refusal == .signIn || refusal == .members {
+            return .outcome(.unavailable)
+        }
         return result
     }
 

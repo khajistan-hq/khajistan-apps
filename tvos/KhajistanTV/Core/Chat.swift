@@ -339,14 +339,18 @@ final class ChatFeed {
     /// Lines the desk hid, or this account reported or deleted: a history or poll answer that was
     /// already on the wire must not put one back (CodeRabbit, 2026-12-11). A restore clears it.
     @ObservationIgnored private var gone: Set<Int64> = []
+    /// Counts what was applied to `gone`: a report, a delete, or a poll's moderation changes. A poll
+    /// that sees it move while its own answer was on the way drops that answer: a restore read
+    /// before a report must not put the line back. The next poll reads both, in their order.
+    @ObservationIgnored private var changes = 0
     @ObservationIgnored private var pollTask: Task<Void, Never>?
 
     var hasOlder: Bool { !reachedStart }
 
-    init(room: ChatRoom, account: @escaping () async -> (token: String, userId: String)?) {
+    /// `config` is a test's own; the apps leave it out.
+    init(room: ChatRoom, config: URLSessionConfiguration = .ephemeral, account: @escaping () async -> (token: String, userId: String)?) {
         self.room = room
         self.account = account
-        let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         session = URLSession(configuration: config.answeringFromFixtures())
     }
@@ -406,6 +410,7 @@ final class ChatFeed {
         }
         // Moderation since the last read that worked, with a minute's overlap for clocks; the
         // window moves only when the read succeeds, so a dropped request loses nothing.
+        let began = changes
         if let request = ChatAPI.statesRequest(room: room.slug, since: statesSince.addingTimeInterval(-60), token: token),
            let states: [ChatLineState] = await fetch(request) {
             // Oldest change first: the answer has no order, and a restore listed before the hide
@@ -417,18 +422,21 @@ final class ChatFeed {
             let plan = await ChatModeration.plan(ordered, applied: applied, since: statesSince) { id in
                 await self.fetch(ChatAPI.lineRequest(id: id, token: token))
             }
-            for step in plan.steps {
-                switch step {
-                case let .restore(id, rows):
-                    gone.remove(id)
-                    for row in rows { all[row.id] = row }
-                case let .hide(id):
-                    gone.insert(id)
-                    all[id] = nil
+            if changes == began {
+                for step in plan.steps {
+                    switch step {
+                    case let .restore(id, rows):
+                        gone.remove(id)
+                        for row in rows { all[row.id] = row }
+                    case let .hide(id):
+                        gone.insert(id)
+                        all[id] = nil
+                    }
                 }
+                applied.formUnion(plan.applied)
+                if plan.since > statesSince { statesSince = plan.since }
+                changes += 1
             }
-            applied.formUnion(plan.applied)
-            if plan.since > statesSince { statesSince = plan.since }
         }
         publish()
     }
@@ -456,9 +464,7 @@ final class ChatFeed {
         guard let (data, response) = try? await session.data(for: request) else { return "That did not reach the desk." }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 201 || status == 204 {
-            gone.insert(line.id)
-            all[line.id] = nil
-            publish()
+            hide(line)
             return "Reported. It is with the desk."
         }
         if String(decoding: data, as: UTF8.self).contains("23505") { return "You already reported that." }
@@ -471,10 +477,16 @@ final class ChatFeed {
         guard let (data, response) = try? await session.data(for: ChatAPI.deleteRequest(messageId: line.id, token: me.token)),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let deleted = try? JSONDecoder().decode([[String: Int64]].self, from: data), !deleted.isEmpty else { return false }
+        hide(line)
+        return true
+    }
+
+    /// Takes a line this account reported or deleted off the screen.
+    private func hide(_ line: ChatMessage) {
         gone.insert(line.id)
         all[line.id] = nil
+        changes += 1
         publish()
-        return true
     }
 
     private func publish() {

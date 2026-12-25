@@ -163,7 +163,8 @@ struct ReceiverView: View {
             .onChange(of: part) {
                 guard model.tuner.source != nil else { return }
                 // In the page, the set's own bar was tapped: keep the set in view, section under it.
-                let target = docked ? Self.sectionAnchor : Self.setAnchor
+                // Docked above the page or beside it (a phone on its side), the set is not in the page.
+                let target = docked || verticalClass == .compact ? Self.sectionAnchor : Self.setAnchor
                 withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(target, anchor: .top) }
             }
             // A channel tuned from the list far down the page: bring the set (screen, Pause,

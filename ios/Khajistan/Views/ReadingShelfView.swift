@@ -158,7 +158,7 @@ struct ContinueShelf: View {
         model.library.resume.filter { $0.kind == .reading }.compactMap { place in
             guard let title = model.reading.titles.first(where: { $0.slug == place.ref }),
                   !model.reading.isRights(title),
-                  let issue = title.issues.first(where: { $0.key == place.part }) else { return nil }
+                  let issue = title.issue(key: place.part ?? "", label: place.detail) else { return nil }
             return (place, title, issue)
         }
     }
@@ -357,7 +357,7 @@ struct ReadingTitleScreen: View {
     /// Where this device stopped in the title, when that issue is still on it.
     private func place(_ title: RRTitle) -> (Resume, RRIssue)? {
         guard !held, let place = model.library.place(.reading, title.slug),
-              let issue = title.issues.first(where: { $0.key == place.part }) else { return nil }
+              let issue = title.issue(key: place.part ?? "", label: place.detail) else { return nil }
         return (place, issue)
     }
 
@@ -479,7 +479,7 @@ struct ReadingTitleScreen: View {
         }
         guard resume, !resumed, store.phase == .ready, let title, !held,
               let place = model.library.place(.reading, title.slug),
-              let issue = title.issues.first(where: { $0.key == place.part }) else { return }
+              let issue = title.issue(key: place.part ?? "", label: place.detail) else { return }
         resumed = true
         reading = ReaderTarget(title: title, issue: issue, page: Int(place.position))
     }

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// Khajistan Transmission: one station, as many channels as the schedule names (seven since
 /// 2026-11-04). A channel is tuned and the clock says what is
@@ -77,7 +78,11 @@ final class TransmissionStore {
         config.httpAdditionalHeaders = ["User-Agent": KJConfig.userAgent]
         urlSession = URLSession(configuration: config)
         // The lock screen's and the headphones' Play join the channel live, as the button on screen does.
-        for held in [playerA, playerB] { held.playInstead = { [weak self] in self?.playFromRemote() } }
+        // Their one button pauses a channel that is still joining, rather than join it again.
+        for held in [playerA, playerB] {
+            held.playInstead = { [weak self] in self?.playFromRemote() }
+            held.isJoining = { [weak self] in self?.isJoining ?? false }
+        }
         _ = auth.observeAccess { [weak self] in self?.accessDidChange() }
     }
 
@@ -296,11 +301,12 @@ final class TransmissionStore {
     /// Joins a channel where the clock says it has got to. The schedule is fetched first when it
     /// is not held for the current station month, so a month that has turned is picked up here.
     /// Needing a sign-in and failing are phases the player shows, not errors.
-    func tune(channel: Int) async {
+    /// `keepingCard` leaves the lock screen's card up until the new programme takes it over.
+    func tune(channel: Int, keepingCard: Bool = false) async {
         channelNumber = channel
         let gen = beginTune()
-        player.stop()
-        behind.stop()
+        player.stop(keepingCard: keepingCard)
+        behind.stop(keepingCard: keepingCard)
         phase = .tuning
         await loadSchedule()
         guard gen == generation else { return }
@@ -390,9 +396,27 @@ final class TransmissionStore {
     /// for a sign-in: then only the screen starts it.
     private func playFromRemote() {
         switch phase {
-        case .onAir, .tuning: Task { await rejoinLive() }
-        default: break
+        case .onAir, .tuning: break
+        default: return
         }
+        // Held from here, before the old file is stopped: a paused app may have been suspended, and
+        // would be again before the schedule, the address and the first sound are in.
+        let awake = AwakeHold()
+        Task {
+            await tune(channel: channelNumber, keepingCard: true)
+            switch phase {
+            case .onAir, .tuning: break
+            // Nothing came on (off air, a failure, a sign-in): the card goes with the programme.
+            default: player.stop(); behind.stop()
+            }
+            await player.settled(within: .seconds(30))
+            awake.end()
+        }
+    }
+
+    /// A programme is on its way and nobody has paused it.
+    private var isJoining: Bool {
+        (phase == .tuning || player.state == .tuning) && playerA.state != .paused && playerB.state != .paused
     }
 
     /// Whether Pause was pressed while the next programme was on its way; if so the channel is held.
@@ -565,6 +589,19 @@ final class TransmissionStore {
         let title = air.programme?.title ?? ""
         if !title.isEmpty { return title }
         return air.show?.name ?? "Khajistan Transmission"
+    }
+}
+
+/// Keeps the app awake in the background until `end()`, or until iOS says the time is up.
+@MainActor final class AwakeHold {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() { id = UIApplication.shared.beginBackgroundTask(withName: "Join Transmission") { self.end() } }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 

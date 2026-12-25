@@ -8,6 +8,8 @@ import Foundation
     var state = State.playing
     var pausedByViewer = false, releasing = false
     var playInstead: (() -> Void)?
+    var isJoining: (() -> Bool)?
+    func settled(within limit: Duration) async {}
     var playsOutWhile: (() -> Bool)?
     var mayCross: (() -> Bool)?
     var onEnded: (() -> Void)?
@@ -23,9 +25,9 @@ import Foundation
         state = .playing
     }
 }
-struct Programme { let play_url: String }
-struct Show { let name: String }
-struct OnAir { let programme: Programme?; let show: Show?; let channelId: String; let seekTo: Double? }
+struct Programme: Equatable { let play_url: String }
+struct Show: Equatable { let name: String }
+struct OnAir: Equatable { let programme: Programme?; let show: Show?; let channelId: String; let seekTo: Double? }
 @MainActor func onAir(_ url: String) -> OnAir { OnAir(programme: Programme(play_url: url), show: nil, channelId: "one", seekTo: 0) }
 enum Transmission { static func route(for value: String) -> URL? { URL(string: value) } }
 enum HandoverFade {
@@ -42,8 +44,9 @@ enum ServerClock { static func now() -> Date { Date() } }
     static func monthHandoverWait(after air: OnAir, at now: Date) -> Double? { waitAsked = true; return wait }
     static func following(_ air: OnAir, in p: Int, at now: Date) -> OnAir? { onAir("https://example.invalid/next") }
 }
+@MainActor final class AwakeHold { func end() {} }
 @MainActor final class TransmissionStore {
-    enum Phase { case idle, tuning, onAir(OnAir), failed(String) }
+    enum Phase: Equatable { case idle, tuning, onAir(OnAir), failed(String) }
     var phase = Phase.onAir(onAir("https://example.invalid/first"))
     let programming: Int? = 1
     let month: String? = "month"
@@ -59,8 +62,7 @@ enum ServerClock { static func now() -> Date { Date() } }
         while holdsAddress { await Task.yield() }
         return route
     }
-    func tune(channel: Int) async { tuned += 1 }
-    func rejoinLive() async { await tune(channel: channelNumber) }
+    func tune(channel: Int, keepingCard: Bool = false) async { tuned += 1 }
     func goOffAir(_ p: Int, channelId: String?, at date: Date, generation gen: Int) {}
     func crossesNow() -> Bool { false }
     func nowPlayingTitle(_ air: OnAir) -> String { "" }

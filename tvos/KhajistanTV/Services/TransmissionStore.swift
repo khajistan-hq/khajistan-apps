@@ -711,10 +711,15 @@ final class TransmissionStore {
     /// as it does on air. With nothing following, the channel is off air until it returns.
     func handover() async {
         // A paused programme stays paused past its end (as resyncClock): Play joins the channel live.
-        guard player.state != .paused, case .onAir(let current) = phase, let p = programming else { return }
+        guard player.state != .paused, case .onAir(let current) = phase else { return }
         // A channel change tuning behind wins: its cut comes when it plays or its bird has gone, and
         // a handover here would drop the change and leave that player streaming, silent.
         guard !incoming.holdsSound || incoming.cued else { return }
+        // The month was withdrawn under the programme (dropSchedule): tuning asks again and says why.
+        guard let p = programming else {
+            await tune(channel: channelNumber)
+            return
+        }
         let now = Self.now()
         if let month, month != StationClock.stationMonth(now) {
             await tune(channel: channelNumber)

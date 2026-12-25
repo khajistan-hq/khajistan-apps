@@ -31,6 +31,8 @@ final class PlayerController {
     /// What Play does in place of going on with the file (TransmissionStore: join the channel live),
     /// whatever paused it: the viewer, a call, headphones pulled out. Nil goes on with the file.
     @ObservationIgnored var playInstead: (() -> Void)?
+    /// Whether what `playInstead` started is still on its way: the one-button toggle then pauses it.
+    @ObservationIgnored var isJoining: (() -> Bool)?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -326,8 +328,9 @@ final class PlayerController {
 
     func resume() {
         pausedByViewer = false
-        // Not a Play sent while it already plays (a car's or a headset's button).
-        if let playInstead, state != .playing {
+        // A Play sent while it already plays (a car's or a headset's button) changes nothing.
+        guard state != .playing else { return }
+        if let playInstead {
             playInstead()
             return
         }
@@ -385,10 +388,11 @@ final class PlayerController {
     }
 
     func toggle() {
-        if wantsPlayback { pause() } else { resume() }
+        if wantsPlayback || isJoining?() == true { pause() } else { resume() }
     }
 
-    func stop() {
+    /// `keepingCard` leaves the Now Playing card for the signal about to replace this one.
+    func stop(keepingCard: Bool = false) {
         releasing = false
         wantsPlayback = false
         pausedByViewer = false
@@ -400,7 +404,7 @@ final class PlayerController {
         player.pause()
         player.replaceCurrentItem(with: nil)
         removeItemObservers()
-        if Self.active === self { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+        if !keepingCard, Self.active === self { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         state = .idle
     }
 

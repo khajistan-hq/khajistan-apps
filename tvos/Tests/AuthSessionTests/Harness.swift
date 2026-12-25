@@ -153,6 +153,7 @@ struct Failure: Error { let message: String }
         for (code, body) in [(200,"<html>Welcome to the hotel Wi-Fi</html>"),(200,"{}"),(403,"<html>Attention Required! | Cloudflare</html>"),
                              (404,"<html>Not found</html>"),(401,"Authentication required."),
                              (401,#"{"message":"Invalid API key","hint":"Double check your Supabase `anon` key."}"#),
+                             (403,#"{"code":403,"message":"Forbidden"}"#),
                              (409,#"{"code":409,"error_code":"conflict","msg":"Too many concurrent token refresh requests"}"#),
                              (429,#"{"code":429,"error_code":"over_request_rate_limit","msg":"Request rate limit reached"}"#),(503,"")] {
             let kept=try store()
@@ -161,7 +162,8 @@ struct Failure: Error { let message: String }
             let error=await asked.value
             try check(kept.session?.userId == "a" && Keychain.read("session") != nil && error is AuthStoreError,"a \(code) that is not the auth server's refusal keeps the session: \(body.prefix(40))")
         }
-        for body in [#"{"code":400,"error_code":"validation_failed","msg":"Refresh token is not valid"}"#,
+        for body in [#"{"code":"refresh_token_not_found","message":"Invalid Refresh Token: Refresh Token Not Found"}"#,
+                     #"{"code":400,"error_code":"validation_failed","msg":"Refresh token is not valid"}"#,
                      #"{"error":"invalid_grant","error_description":"Invalid Refresh Token: Already Used"}"#] {
             let out=try store()
             let asked=Task { () -> Error? in do { _ = try await out.validAccessToken(); return nil } catch { return error } }

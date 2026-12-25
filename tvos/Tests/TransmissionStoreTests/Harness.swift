@@ -1,6 +1,8 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 import ObjectiveC
+import UIKit
 
 // The apps' own TransmissionStore, PlayerController, AuthStore and Core, built for a Mac by
 // tvos/scripts/test-transmission-store.sh. Only the network, the keychain, the audio session and
@@ -29,6 +31,7 @@ final class Site: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var status: Int?
     nonisolated(unsafe) static var holdsSchedule = false
     nonisolated(unsafe) static var holdsSigner = false
+    nonisolated(unsafe) static var signerFails = false
     nonisolated(unsafe) static var schedules = 0
     nonisolated(unsafe) static var signings = 0
     nonisolated(unsafe) static var month = Data()
@@ -54,7 +57,7 @@ final class Site: URLProtocol, @unchecked Sendable {
             if held { hold({ Self.holdsSchedule }) { self.answer(status, body) } } else { answer(status, body) }
         } else if path.hasSuffix("/tv-play") {
             Self.set { Self.signings += 1 }
-            hold({ Self.holdsSigner }) { self.answer(200, Data(#"{"url":"https://media.invalid/file.m4a"}"#.utf8)) }
+            hold({ Self.holdsSigner }) { self.answer(Self.signerFails ? 500 : 200, Data((Self.signerFails ? "{}" : #"{"url":"https://media.invalid/file.m4a"}"#).utf8)) }
         } else {
             answer(200, Data("{}".utf8))
         }
@@ -213,6 +216,28 @@ func silentFile() async -> URL {
             report(Site.asked.schedules > before && app.transmission.schedule == .ready && app.transmission.programming != nil,
                    "a refresh that \(status == 0 ? "could not connect" : "met a server fault") keeps the month held")
         }
+        // Withdrawn under a programme: its end asks again and says why, once.
+        do {
+            let app = model(password: "one"), store = app.transmission
+            Site.set { Site.password = "one" }
+            await store.tune(channel: 1)
+            let up = { if case .onAir = store.phase { return true } else { return false } }
+            let wasUp = up()
+            store.testAge()
+            Site.set { Site.status = 401 }
+            await store.loadSchedule()
+            store.player.state = .playing   // the file played on to its end
+            let dropped = store.programming == nil && up(), before = Site.asked.schedules
+            await store.handover()
+            let asked = Site.asked.schedules
+            await quiet()
+            report(wasUp && dropped && asked > before && store.phase == .failed("The schedule has not loaded."),
+                   "a programme whose month was withdrawn ends by asking again, and the screen says why")
+            await store.handover()
+            await quiet()
+            report(Site.asked.schedules == asked, "and a schedule that stays refused is not asked for over and over")
+            store.stop()
+        }
         // Cleared, wrong, and another that opens it.
         for next in [nil, "wrong", "two"] as [String?] {
             let app = model(password: "one")
@@ -285,6 +310,42 @@ func silentFile() async -> URL {
     #if !STORE_TVOS
     // MARK: Play from the lock screen, iPhone
 
+    static var card: String? { MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String }
+
+    /// iOS suspends a paused app: the lock screen's Play holds it awake until the sound is on.
+    static func awake(_ file: URL) async {
+        let phone = UIApplication.shared
+        for ending in ["plays", "fails", "runs out of time"] {
+            let (app, store) = await onAir(file)
+            PlayerController.testActive?.pause()
+            let begun = phone.begun, player = store.player
+            var stoppedFirst = true
+            phone.onBegin = { stoppedFirst = player.player.currentItem == nil }
+            Site.set { Site.holdsSigner = true }
+            let before = Site.asked.signings
+            PlayerController.testActive?.resume()
+            let joining = await until { Site.asked.signings == before + 1 }
+            let held = phone.begun == begun + 1 && phone.held.count == 1 && !stoppedFirst && card != nil
+            if ending == "fails" { Site.set { Site.signerFails = true } }
+            if ending == "runs out of time" {
+                phone.expire?()
+                report(joining && held && phone.held.isEmpty, "a rejoin that runs out of time lets go at once")
+            }
+            Site.set { Site.holdsSigner = false }
+            if ending == "plays" {
+                _ = await until { store.player.player.currentItem != nil }
+                store.player.attach(url: file, seekTo: nil, title: "up", subtitle: nil)
+            }
+            let ended = await until(20) { phone.held.isEmpty }
+            if ending == "plays" { report(joining && held && ended && store.player.state == .playing && card == "up", "the lock screen's Play holds the app awake from before the old file stops until the new one plays, its card up throughout") }
+            if ending == "fails" { report(joining && held && ended && card == nil, "a rejoin that fails lets go, and takes its card down") }
+            Site.set { Site.signerFails = false }
+            phone.onBegin = nil
+            store.stop()
+            withExtendedLifetime(app) {}
+        }
+    }
+
     /// Tuned, then handed a real silent file so it is really playing.
     static func onAir(_ file: URL) async -> (AppModel, TransmissionStore) {
         let app = model()
@@ -314,14 +375,36 @@ func silentFile() async -> URL {
         // A Play while it plays, and one after the channel was turned off, tune nothing.
         do {
             let (app, store) = await onAir(file)
+            _ = await until { store.player.player.volume > 0.99 }
             let before = Site.asked.signings
             PlayerController.testActive?.resume()
+            let heard = store.player.player.volume
             await quiet()
-            report(Site.asked.signings == before && store.player.state == .playing, "a Play sent while it plays changes nothing")
+            report(Site.asked.signings == before && store.player.state == .playing && heard > 0.99 && store.player.player.volume > 0.99,
+                   "a Play sent while it plays changes nothing, the sound included (\(heard))")
             store.stop()
             PlayerController.testActive?.resume()
             await quiet()
             report(Site.asked.signings == before && store.phase == .idle, "a channel turned off is not started by the lock screen")
+            withExtendedLifetime(app) {}
+        }
+        await awake(file)
+        // The headphones' one button while the channel is joining pauses it, and again joins it.
+        do {
+            let (app, store) = await onAir(file)
+            PlayerController.testActive?.pause()
+            Site.set { Site.holdsSigner = true }
+            let before = Site.asked.signings
+            PlayerController.testActive?.toggle()
+            let joining = await until { Site.asked.signings == before + 1 }
+            PlayerController.testActive?.toggle()
+            Site.set { Site.holdsSigner = false }
+            await quiet()
+            let held = Site.asked.signings == before + 1 && store.player.state == .paused && store.player.player.currentItem == nil
+            PlayerController.testActive?.toggle()
+            let joined = await until(10) { Site.asked.signings == before + 2 && store.player.player.currentItem != nil }
+            report(joining && held && joined, "one button: Play joins, a press while it joins pauses, the next joins again")
+            store.stop()
             withExtendedLifetime(app) {}
         }
         // The crossfade: the lock screen reaches the outgoing file until the next one starts.

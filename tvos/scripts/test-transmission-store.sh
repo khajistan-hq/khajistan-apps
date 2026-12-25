@@ -6,11 +6,26 @@ set -eu
 cd "$(dirname "$0")/../.."
 output_dir=$(mktemp -d "${TMPDIR:-/tmp}/kj-transmission-store.XXXXXX")
 trap 'rm -rf "$output_dir"' EXIT HUP INT TERM
-# The Apple TV's player imports UIKit for the screen saver only.
+# UIKit is imported for the screen saver (Apple TV) and the background hold (iPhone).
 cat > "$output_dir/UIKit.swift" <<'SWIFT'
 @MainActor public final class UIApplication {
     public static let shared = UIApplication()
     public var isIdleTimerDisabled = false
+    // Background holds: how many are open, what ends one early, and a look at the moment one opens.
+    public var held: [Int] = [], begun = 0
+    public var expire: (@MainActor () -> Void)?, onBegin: (@MainActor () -> Void)?
+    public func beginBackgroundTask(withName name: String?, expirationHandler: (@MainActor @Sendable () -> Void)? = nil) -> UIBackgroundTaskIdentifier {
+        begun += 1
+        held.append(begun)
+        expire = expirationHandler
+        onBegin?()
+        return UIBackgroundTaskIdentifier(rawValue: begun)
+    }
+    public func endBackgroundTask(_ id: UIBackgroundTaskIdentifier) { held.removeAll { $0 == id.rawValue } }
+}
+public struct UIBackgroundTaskIdentifier: Equatable, Sendable {
+    public let rawValue: Int
+    public static let invalid = UIBackgroundTaskIdentifier(rawValue: 0)
 }
 SWIFT
 swiftc -emit-library -static -module-name UIKit "$output_dir/UIKit.swift" -emit-module \

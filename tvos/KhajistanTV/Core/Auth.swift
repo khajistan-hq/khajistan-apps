@@ -176,14 +176,15 @@ enum AuthAPI {
 
     /// Whether an answer to a refresh is the auth server turning the token down, which ends the
     /// session. Its refusals carry an `error_code` (refresh_token_not_found, validation_failed;
-    /// measured 2026-12-25, direct and through /sb/) or, on older servers, `error: invalid_grant`.
+    /// measured 2026-12-25, direct and through /sb/), the same word in `code` on a newer API version,
+    /// or `error: invalid_grant` on an old one. A numeric `code` is only the status again.
     /// A gateway's or a site's own 4xx (Cloudflare 403, a 404 page, the gate's 401, "Invalid API
-    /// key") has neither, and says nothing about the token. 408, 409 (another refresh of this
+    /// key") has none of them, and says nothing about the token. 408, 409 (another refresh of this
     /// token is running) and 429 are asked again later.
     static func refusesRefresh(status: Int, body: Data) -> Bool {
         guard (400..<500).contains(status), ![408, 409, 429].contains(status),
               let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return false }
-        return object["error_code"] is String || object["error"] as? String == "invalid_grant"
+        return object["error_code"] is String || object["code"] is String || object["error"] as? String == "invalid_grant"
     }
 
     private static func encode<T: Encodable>(_ value: T) -> Data? {

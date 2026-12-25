@@ -328,7 +328,8 @@ struct FadeHarness {
         // The lock screen's Pause reaches the outgoing player until the next one starts. Held there
         // past the crossing's end, it keeps the Pause, and Play does what the store left for it.
         let lockHeld = PlayerController()
-        lockHeld.onEnded = { lockHeld.playsOutWhile = { false } }
+        // As in the store: the next programme is on its way until the Pause holds it.
+        lockHeld.onEnded = { lockHeld.playsOutWhile = { !lockHeld.pausedByViewer } }
         lockHeld.attach(url: tone, seekTo: 166, title: "held in a crossing", subtitle: nil, isLive: false, endTail: 5, cross: 1)
         await started(lockHeld, "held in a crossing")
         let letGo = await wait(20, { lockHeld.releasing })

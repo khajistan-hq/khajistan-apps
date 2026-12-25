@@ -58,3 +58,15 @@ The initial signed-in simulator build had signing disabled; it lost sign-in afte
 Dunya News exposed another clock limitation: the first server row appeared49.394 seconds after CC, arrived at the app49.710 seconds after CC, then waited another28.85 seconds because a nonseekable, unstamped player reported a configured42-second offset. When neither programme time nor a seek window exists, captions now use explicitly approximate arrival-time display instead of preserving that unverifiable future estimate. Ancient/invalid source epochs remain rejected and genuine future programme-stamped cues retain their clock placement. The upstream49-second cold-start is unresolved; this client fix does not remove it.
 
 Final automated gate for these measured clock regressions:47/47 actual-service scenarios; independent reviewer16 focused scenarios and both tvOS Simulator/Mac Catalyst builds. The baseline live run preceded these last three corrections. Live post-correction acoustic alignment remains to be checked.
+
+## Sustained speech and stalled translations, December 2026
+
+A missing translation can wait up to eight seconds while the next line is still in the future. After 750 ms a newer translated line that is already due on the same playback clock can retire the missing line. The app reports the omission and ignores delayed responses for the retired line. Older, stale and future rows cannot force this change.
+
+The shared queue now balances the last two screens by whole words. It can trim unused speech time from an unseen caption when the next start is known, targeting 20 characters per second and allowing up to 22 when catching up. Every screen lasts at least two seconds. A visible caption retains its scheduled end. Two short fragments can appear together when their starts are within one second.
+
+In a local timing replay, the first text of all 74 saved translations appeared within one second of its source timestamp when ready three seconds ahead. With no lead, one row was 1.14 seconds late. This measures the display queue with simulated arrivals. Recognition, translation, channel clocks and network delivery still determine live alignment. Existing adaptive buffering remains in place. The harness and repository tests use synthetic inputs and make no paid requests.
+
+For streams without programme timestamps, AVPlayer can report the same configured live offset even when a seek moves playback. After a confirmed rewind the app measures the change using the player position and elapsed time. A refused seek adds no extra delay. The app avoids a second rewind just to restore a safety margin when a queued line is already ahead of playback. Streams with valid programme dates use those dates directly.
+
+In a muted tvOS Simulator HLS replay, eight Dunya lines and five Al Arabiya lines appeared once each. All 13 observed starts were within 0.60 seconds of half-second video markers and within 0.19 seconds of the player timeline. The replay used saved audio and translations, with delivery simulated nine seconds after each phrase ended. A physical device and fresh translations still need separate verification.

@@ -5036,6 +5036,44 @@ func liveCaptionBlocks() throws {
     for (a, b) in zip(two, two.dropFirst()) { try expectEqual(b.start, a.end, "blocks follow one another") }
 }
 
+func liveCaptionSustainedSpeech() throws {
+    let phrase = "A train leaves the station for the next town while the morning market is still opening its doors."
+    let blocks = CaptionRules.blocks(phrase)
+    try expectEqual(blocks.count, 2)
+    try expect(blocks.allSatisfy { $0.count >= 40 }, "a few trailing words should not cost another two seconds")
+    try expectEqual(blocks.joined(separator: " ").replacingOccurrences(of: "\n", with: " "), phrase)
+    try expect(blocks.flatMap { $0.split(separator: "\n") }.allSatisfy { $0.count <= 42 })
+    var timeline = CaptionTimeline()
+    for i in 0..<10 {
+        let at = 100.0 + Double(i) * 5.2
+        timeline.append(phrase, at: at, spoken: 5.6, now: at - 3)
+        let current = try require(timeline.cues.last(where: { $0.text == blocks[0] }))
+        try expect(abs(current.start - at) < 0.25, "overlapping speech durations must not accumulate")
+        for plate in timeline.cues {
+            try expect(plate.end - plate.start >= 2 - 0.0001)
+            try expect(plate.end - plate.start >= Double(plate.text.filter { $0 != "\n" }.count) / 22 - 0.0001)
+        }
+    }
+    try expectEqual(timeline.dropped, 0)
+    var separate = CaptionTimeline()
+    separate.append("Tomorrow.", at: 110, spoken: 3, now: 100)
+    separate.append("Goodbye.", at: 112.4, spoken: 2, now: 100)
+    try expectEqual(separate.cues.map(\.start), [110, 112.4], "do not paint another line seconds early")
+    var nested = CaptionTimeline()
+    nested.append("An extended pause.", at: 110, spoken: 7, now: 100)
+    nested.append("The reply.", at: 115, spoken: 2, now: 100)
+    try expectEqual(nested.cues.map(\.start), [110, 115], "a long pause cannot reveal a reply five seconds early")
+
+    var dense = CaptionTimeline()
+    let long = Array(repeating: "today", count: 25).joined(separator: " ")
+    dense.append(long, at: 110, spoken: 6.1, now: 100)
+    dense.append("The next report.", at: 116.2, spoken: 2, now: 100)
+    let last = try require(dense.cues.last)
+    try expect(last.start < 117.2, "keep a dense translation from delaying the next line by a second")
+    let text = dense.cues.map(\.text).joined(separator: " ").replacingOccurrences(of: "\n", with: " ")
+    try expectEqual(text, long + " The next report.")
+}
+
 func liveCaptionClock() throws {
     try expectEqual(CaptionRules.mediaTime(atEpoch: 1000, now: 1012, mediaNow: 50, behindLive: 24), 62, "12 s of lag under a 24 s hold lands 12 s ahead")
     try expectEqual(CaptionRules.mediaTime(atEpoch: 1000, now: 1030, mediaNow: 50, behindLive: 24), 44, "preserve late source time for the scheduler")
@@ -7883,6 +7921,7 @@ let tests: [(String, () throws -> Void)] = [
     ("Live captions: the English gate", liveCaptionEnglishGate),
     ("Live captions: blocks of two 42-character lines", liveCaptionBlocks),
     ("Live captions: the clock and the hold", liveCaptionClock),
+    ("Live captions: sustained speech stays aligned and readable", liveCaptionSustainedSpeech),
     ("Live captions: bounded timeline preserves readable source order", liveCaptionBoundedTimeline),
     ("Live captions: realtime messages", liveCaptionRealtime),
     ("Live captions: real channels and accuracy decode", liveCaptionRealChannelsDecode),

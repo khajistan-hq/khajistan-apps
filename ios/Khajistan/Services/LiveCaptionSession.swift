@@ -68,6 +68,7 @@ final class LiveCaptionSession {
     @ObservationIgnored private var recoveryGeneration: Int?
     @ObservationIgnored private var lags: [Double] = []
     @ObservationIgnored private var lastResync = Date.distantPast
+    @ObservationIgnored private var seekClock = CaptionSeekClock()
     /// Rows waiting for their English, in arrival order, so a late translation never overtakes.
     @ObservationIgnored private var waiting: [(seq: Int, row: CaptionWireRow, english: String?, ready: Bool, canAdjust: Bool, deadline: ContinuousClock.Instant, metadataProjected: Bool)] = []
     @ObservationIgnored private var sequence = 0
@@ -205,6 +206,7 @@ final class LiveCaptionSession {
         note = ""
         timeline = CaptionTimeline(); seen = []; seenOrder = []; received = 0; lastReceivedAt = .distantPast; lags = []; waiting = []
         lastResync = .distantPast
+        seekClock = CaptionSeekClock()
         programmeLead = nil
         label = CaptionRules.label(on: true, balance: balance)
         firstAt = nil
@@ -596,10 +598,21 @@ final class LiveCaptionSession {
         guard deliveryIsCurrent(), !resyncing else { return }
         while let head = waiting.first {
             if !head.ready {
-                guard ContinuousClock.now >= head.deadline else { return }
+                let now = ContinuousClock.now
+                let expired = now >= head.deadline
+                if !expired {
+                    let grace = head.deadline.advanced(by: .seconds(CaptionRules.translationBlockingWait - CaptionRules.translationWait))
+                    guard now >= grace, let clock = player?.captionClock,
+                          let next = waiting.dropFirst().first(where: { $0.ready && $0.english != nil }),
+                          CaptionRules.successorIsDue(after: head.row, next: next.row,
+                              programmeNow: clock.programDate?.timeIntervalSince1970,
+                              mediaNow: clock.now, behindLive: effectiveHold(clock),
+                              seekable: clock.window != nil, wallNow: Date().timeIntervalSince1970,
+                              canAdjust: next.canAdjust) else { return }
+                }
                 waiting.removeFirst()
                 translationTasks.removeValue(forKey: head.seq)?.cancel()
-                note = CaptionRules.untranslatedLine
+                note = expired ? CaptionRules.untranslatedLine : CaptionRules.skippedTranslationLine
                 continue
             }
             guard emit(head.row, english: head.english, canAdjust: head.canAdjust) else { return }
@@ -657,11 +670,14 @@ final class LiveCaptionSession {
             if canAdjust, lag.isFinite, lag >= 0, lag <= CaptionRules.holdMax {
                 lags.append(lag)
                 if lags.count > 12 { lags.removeFirst() }
-                if lag + CaptionRules.holdMargin > clock.behindLive,
+                // Reserve headroom before display starts. Once speech is visible,
+                // a future row must not rewind and replay it just to add margin.
+                let hold = effectiveHold(clock)
+                if lag + CaptionRules.holdMargin > hold, !counted || lag > hold + 0.5,
                    Date().timeIntervalSince(lastResync) > 60, resync() { return false }
             }
             at = CaptionRules.mediaTime(atEpoch: atEpoch, now: Date().timeIntervalSince1970,
-                                       mediaNow: clock.now, behindLive: clock.behindLive)
+                                       mediaNow: clock.now, behindLive: effectiveHold(clock))
         }
         guard let sourceTime = at else { return true }
         // A non-seekable radio cannot replay the source clock; keep its timing explicitly
@@ -683,6 +699,14 @@ final class LiveCaptionSession {
 
     // MARK: - The hold (resync() and holdBack())
 
+    private func effectiveHold(_ clock: PlayerController.CaptionClock) -> Double {
+        guard clock.window != nil, clock.programDate?.timeIntervalSince1970.isFinite != true else {
+            return clock.behindLive
+        }
+        return seekClock.hold(media: clock.now, reported: clock.behindLive,
+                              uptime: ProcessInfo.processInfo.systemUptime)
+    }
+
     private func ceiling(_ clock: PlayerController.CaptionClock) -> Double {
         // ponytail: the site keeps two target durations of headroom; AVPlayer does not say the
         // target duration, so twelve seconds stands in for it.
@@ -694,7 +718,7 @@ final class LiveCaptionSession {
     private func resync() -> Bool {
         guard isOn, !resyncing, let player, let clock = player.captionClock, let window = clock.window else { return false }
         let want = CaptionRules.holdTarget(lags: lags, ceiling: ceiling(clock))
-        let need = want - clock.behindLive
+        let need = want - effectiveHold(clock)
         guard need > 1, clock.now - need > window.lowerBound + 6 else { return false }
         lastResync = Date()
         say("Resyncing \u{00B7} holding the signal back \(Int(want)) s so the captions land with the speech\u{2026}")
@@ -722,8 +746,19 @@ final class LiveCaptionSession {
         text = nil
         sentenceStatus = nil
         let gen = generation
+        let before = player.captionClock
+        let hold = before.map(effectiveHold)
+        let started = ProcessInfo.processInfo.systemUptime
         player.seekBack(by: seconds) { [weak self] in
             guard let self, gen == self.generation, serial == self.seekSerial, self.isOn else { return }
+            if let before, let hold, let after = self.player?.captionClock,
+               before.programDate?.timeIntervalSince1970.isFinite != true,
+               after.programDate?.timeIntervalSince1970.isFinite != true,
+               before.window != nil, after.window != nil {
+                self.seekClock.landed(from: before.now, to: after.now, previousHold: hold,
+                                      requested: seconds, started: started,
+                                      finished: ProcessInfo.processInfo.systemUptime)
+            }
             self.seekDeadline = nil
             self.resyncing = false
             self.clearSayLater()
@@ -795,7 +830,7 @@ final class LiveCaptionSession {
             return
         }
         guard let estimateAt else { return }
-        let hold = max(clock.behindLive, clock.window == nil ? 0 : min(ceiling(clock), CaptionRules.holdStart))
+        let hold = max(effectiveHold(clock), clock.window == nil ? 0 : min(ceiling(clock), CaptionRules.holdStart))
         let estimate = Int((estimateAt.timeIntervalSinceNow + hold).rounded(.up))
         sayCount(estimate > 0 ? "Captions in about \(estimate) s" : CaptionRules.waitingLine)
     }

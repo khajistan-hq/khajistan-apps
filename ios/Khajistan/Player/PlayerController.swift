@@ -25,6 +25,11 @@ final class PlayerController {
     @ObservationIgnored var onEnded: (() -> Void)?
 
     @ObservationIgnored private var wantsPlayback = false
+    /// The viewer pressed Pause, on screen or on the lock screen, and has not pressed Play since.
+    /// `state` cannot say this: the end of a file reads as paused too.
+    @ObservationIgnored private(set) var pausedByViewer = false
+    /// What Play does when the file under a Pause has ended (TransmissionStore), once.
+    @ObservationIgnored var playInstead: (() -> Void)?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -137,6 +142,8 @@ final class PlayerController {
         generation += 1
         let gen = generation
         wantsPlayback = true
+        pausedByViewer = false
+        playInstead = nil
         state = .tuning
         timeoutTask?.cancel()
         removeItemObservers()
@@ -307,6 +314,7 @@ final class PlayerController {
 
     func pause() {
         wantsPlayback = false
+        pausedByViewer = true
         fadeTask?.cancel()
         player.pause()
         state = .paused
@@ -314,6 +322,12 @@ final class PlayerController {
     }
 
     func resume() {
+        pausedByViewer = false
+        if let playInstead {
+            self.playInstead = nil
+            playInstead()
+            return
+        }
         guard player.currentItem != nil else { return }
         wantsPlayback = true
         state = .tuning
@@ -374,6 +388,8 @@ final class PlayerController {
     func stop() {
         releasing = false
         wantsPlayback = false
+        pausedByViewer = false
+        playInstead = nil
         fadeTask?.cancel()
         fadeInPending = false
         generation += 1

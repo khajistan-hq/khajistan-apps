@@ -33,8 +33,9 @@ enum ProgrammeCue {
 }
 @MainActor enum StationClock {
     static var wait: Double?
+    static var waitAsked = false
     static func stationMonth(_ now: Date) -> String { "month" }
-    static func monthHandoverWait(after air: OnAir, at now: Date) -> Double? { wait }
+    static func monthHandoverWait(after air: OnAir, at now: Date) -> Double? { waitAsked = true; return wait }
     static func following(_ air: OnAir, in p: Int, at now: Date) -> OnAir? { onAir("https://example.invalid/next") }
 }
 @MainActor final class TransmissionStore {
@@ -117,11 +118,12 @@ await Task { @MainActor in
     let month = TransmissionStore()
     month.player.state = .playing
     StationClock.wait = 0.2
+    StationClock.waitAsked = false
     let turning = Task { await month.handover() }
-    await Task.yield()
+    let waiting = await wait { StationClock.waitAsked }
     month.player.state = .paused
     await turning.value
-    report(month.tuned == 0 && month.player.state == .paused, "a Pause before the month turns is kept")
+    report(waiting && month.tuned == 0 && month.player.state == .paused, "a Pause before the month turns is kept")
     month.player.state = .playing
     await month.handover()
     report(month.tuned == 1, "and a playing channel tunes at the turn")

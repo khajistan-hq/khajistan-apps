@@ -137,7 +137,9 @@ final class TransmissionStore {
     /// measured length (owner, 2026-11-19: "total automatic hours of programming"). The website's
     /// landing page reads the same sum out of transmission-summary.json.
     var programmeHours: Int? {
-        programming.map { Int($0.programmes.values.reduce(0) { $0 + ($1.seconds ?? 0) } / 3600) }
+        programming.flatMap { p in
+            Int(exactly: (p.programmes.values.reduce(0) { $0 + ($1.seconds ?? ($1.nominal_minutes ?? 0) * 60) } / 3600).rounded(.down))
+        }
     }
 
     /// What the clock puts on a channel at a moment. Nil when nothing is on it, or no schedule is held.
@@ -339,7 +341,7 @@ final class TransmissionStore {
             return
         }
         guard let url = await carrier(for: route, generation: gen) else { return }
-        guard gen == generation else { return }
+        guard gen == generation, !heldByPause() else { return }
         player.mayCross = { [weak self] in self?.crossesNow() ?? false }
         player.onEnded = { [weak self] in
             Task { @MainActor in
@@ -352,10 +354,20 @@ final class TransmissionStore {
         phase = .onAir(air)
     }
 
+    /// Whether Pause was pressed while the next programme was on its way. The lock screen's Pause goes
+    /// to the player that last started, not to `pause()`, so the generation does not move. The file
+    /// under it has ended, so Play joins the channel live.
+    private func heldByPause() -> Bool {
+        guard let held = [playerA, playerB].first(where: \.pausedByViewer) else { return false }
+        held.playInstead = { [weak self] in Task { await self?.rejoinLive() } }
+        player.state = .paused
+        return true
+    }
+
     /// The file ended: the next programme of the same channel starts at its own beginning,
     /// as it does on air. With nothing following, the channel is off air until it returns.
     func handover() async {
-        guard case .onAir(let current) = phase, let p = programming else { return }
+        guard case .onAir(let current) = phase, let p = programming, !heldByPause() else { return }
         let now = ServerClock.now()
         if let month, month != StationClock.stationMonth(now) {
             await tune(channel: channelNumber)
@@ -367,7 +379,7 @@ final class TransmissionStore {
         if let wait = StationClock.monthHandoverWait(after: current, at: now) {
             let gen = generation
             try? await Task.sleep(for: .seconds(wait + 0.05))   // a hair past the turn
-            guard gen == generation, case .onAir = phase else { return }
+            guard gen == generation, case .onAir = phase, !heldByPause() else { return }
             await tune(channel: channelNumber)
             return
         }

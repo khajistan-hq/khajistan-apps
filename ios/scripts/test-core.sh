@@ -31,3 +31,6 @@ swiftc -swift-version 5 Khajistan/Core/*.swift Tests/KhajistanCoreTests/ArchiveC
 .build/verify-core Tests/Fixtures/sky-fixture.json
 swiftc -swift-version 5 Khajistan/Core/*.swift Tests/PortedCoreTests/main.swift -o .build/ported-core
 .build/ported-core Tests/Fixtures/station-clock-fixture.json "$ARCHIVE"
+
+# A lock-screen Pause at a handover, on the store's own code.
+sh scripts/test-transmission-handover.sh

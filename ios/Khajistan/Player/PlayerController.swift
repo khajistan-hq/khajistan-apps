@@ -286,7 +286,7 @@ final class PlayerController {
 
     /// The crossfade's outgoing half: this player has handed over, and plays on, falling in a
     /// straight line to silence over `seconds`, then stops. Nothing brings its sound back up. A
-    /// Pause, a stop or a new signal on this player ends it at once.
+    /// stop or a new signal on this player ends it at once, and so does a Pause in front.
     private func letGo(over seconds: Double) {
         releasing = true
         fadingOut = true
@@ -295,8 +295,10 @@ final class PlayerController {
         let done = ContinuousClock.now + .seconds(seconds) + .milliseconds(100)
         Task { await ramp(to: 0, over: seconds, linear: true) }
         Task {
-            while gen == generation, releasing, ContinuousClock.now < done {
-                if let heard = playsOutWhile, !heard() { break }
+            // Paused by the viewer here (the lock screen reaches this player until the next one
+            // starts), it waits for Play: stopping would lose the Pause.
+            while gen == generation, releasing, pausedByViewer || ContinuousClock.now < done {
+                if !pausedByViewer, let heard = playsOutWhile, !heard() { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard gen == generation, releasing else { return }

@@ -13,8 +13,9 @@ def lift(marker, first, after):
     assert harness.count(marker) == 1 and store.count(first) == 1, marker
     start = store.index(first)
     harness = harness.replace(marker, store[start:store.index(after, start)])
-lift('// PRODUCTION_PLAY', '    private func play(', '\n    /// Whether Pause was pressed')
-lift('// PRODUCTION_HANDOVER', '    /// Whether Pause was pressed', '\n    /// Whether the programme on air may start')
+lift('// PRODUCTION_PAUSE', '    func pause() {', '\n    /// A channel change ends')
+lift('// PRODUCTION_PLAY', '    private func play(', '\n    private var joinLive')
+lift('// PRODUCTION_HANDOVER', '    private var joinLive', '\n    /// Whether the programme on air may start')
 pathlib.Path(sys.argv[1]).write_text(harness, encoding='utf-8')
 PY
 swiftc -swift-version 5 "$output_dir/main.swift" -o "$output_dir/handover-tests"

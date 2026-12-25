@@ -324,6 +324,24 @@ struct FadeHarness {
         report(outgoing.state == .idle && card == "the next one", "the outgoing file's stop leaves the next one's Now Playing card (card: \(card ?? "none"))")
         incoming.stop()
 
+        #if os(iOS)
+        // The lock screen's Pause reaches the outgoing player until the next one starts. Held there
+        // past the crossing's end, it keeps the Pause, and Play does what the store left for it.
+        let lockHeld = PlayerController()
+        lockHeld.onEnded = { lockHeld.playsOutWhile = { false } }
+        lockHeld.attach(url: tone, seekTo: 166, title: "held in a crossing", subtitle: nil, isLive: false, endTail: 5, cross: 1)
+        await started(lockHeld, "held in a crossing")
+        let letGo = await wait(20, { lockHeld.releasing })
+        lockHeld.pause()
+        var joinedLive = false
+        lockHeld.playInstead = { joinedLive = true }
+        try? await Task.sleep(for: .seconds(2))   // the crossing lasts 1.1 s
+        let kept = lockHeld.pausedByViewer && lockHeld.player.currentItem != nil
+        lockHeld.resume()
+        report(letGo && kept && joinedLive, "a lock-screen Pause in a crossing is kept, and Play joins live")
+        lockHeld.stop()
+        #endif
+
         #if os(tvOS)
         // A player that held its sound for a cue and was stopped is heard on its next signal (the
         // crossing's fall-back attaches the next programme on the player behind).

@@ -13,6 +13,10 @@ import Foundation
     var onEnded: (() -> Void)?
     var url: URL?
     func pause() { pausedByViewer = true; state = .paused }
+    func resume() {
+        pausedByViewer = false
+        if let playInstead { self.playInstead = nil; playInstead() }
+    }
     func stop() { state = .idle; pausedByViewer = false; playInstead = nil }
     func attach(url: URL, seekTo: Double?, title: String, subtitle: String?, fadeOut: Double?, fadeInOver: Double?, endTail: Double?, cross: Double?) {
         self.url = url
@@ -60,6 +64,7 @@ enum ServerClock { static func now() -> Date { Date() } }
     func goOffAir(_ p: Int, channelId: String?, at date: Date, generation gen: Int) {}
     func crossesNow() -> Bool { false }
     func nowPlayingTitle(_ air: OnAir) -> String { "" }
+    // PRODUCTION_PAUSE
     // PRODUCTION_PLAY
     // PRODUCTION_HANDOVER
 }
@@ -98,10 +103,25 @@ await Task { @MainActor in
         await handing.value
         report(asked && store.player.state == .paused && store.playerA.url == nil && store.playerB.url == nil,
                "a lock-screen Pause while the next programme is fetched is kept" + (crossing ? ", in a crossfade" : ""))
-        lockScreen.playInstead?()
+        lockScreen.resume()
         let joined = await until { store.tuned == 1 }
         report(joined, "and Play joins the channel live" + (crossing ? ", in a crossfade" : ""))
     }
+
+    // Pause on the screen between programmes, then Play on the lock screen.
+    let onScreen = TransmissionStore()
+    onScreen.holdsAddress = true
+    let coming = Task { await onScreen.handover() }
+    let askedAgain = await until { onScreen.addressAsked }
+    onScreen.pause()
+    onScreen.holdsAddress = false
+    await coming.value
+    onScreen.player.resume()
+    let rejoined = await until { onScreen.tuned == 1 }
+    report(askedAgain && onScreen.player.url == nil && rejoined, "a Pause on screen between programmes: the lock screen's Play joins live")
+    let midFile = TransmissionStore()
+    midFile.pause()
+    report(midFile.player.playInstead == nil, "and a Pause inside a programme goes on from there")
 
     let month = TransmissionStore()
     StationClock.wait = 0.2

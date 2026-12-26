@@ -388,7 +388,10 @@ final class PlayerController {
     }
 
     func toggle() {
-        if wantsPlayback || isJoining?() == true { pause() } else { resume() }
+        // A signal that failed is over: the one press tries it again, as Play does.
+        var failed = false
+        if case .failed = state { failed = true }
+        if isJoining?() == true || (wantsPlayback && !failed) { pause() } else { resume() }
     }
 
     /// `keepingCard` leaves the Now Playing card for the signal about to replace this one.

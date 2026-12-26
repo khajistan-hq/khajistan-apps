@@ -45,7 +45,10 @@ extension PlayerController {
 (out / 'TransmissionStore.swift').write_text(read(app / 'Services/TransmissionStore.swift') + '''
 extension TransmissionStore {
     func testAge() { fetchedAt = -100_000 }
-}
+''' + ('''    /// The clock turns into a month the guide had already fetched.
+    func testFetchNext() async -> Bool { await fetchNextMonth(StationClock.stationMonth(Self.now())) }
+    func testTurn() { month = "the month before" }
+''' if platform == 'tvos' else '') + '''}
 ''', encoding='utf-8')
 model = read(app / 'App/AppModel.swift')
 def span(first, after):

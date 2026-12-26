@@ -296,6 +296,8 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
             ("out-of-order older speech cannot retire a newer pending source", olderReadySpeech),
             ("a line is not dropped behind a later one that stays", interveningPending),
             ("several stalled lines all give way to due speech", severalStalled),
+            ("a later stamped line frees a translated line with no stamp", unstampedBetween),
+            ("translated out-of-order lines free the stalled head", outOfOrderReady),
             ("unstamped due translated speech bypasses a stalled head", unstampedReadySpeech),
             ("translation absolute deadline and late result", translationDeadline),
             ("unstamped future line cannot retire earlier speech", unstampedFutureSpeech),
@@ -889,6 +891,42 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
         try check(f.service.text == nil && f.service.note != CaptionRules.skippedTranslationLine, "the first line is not dropped while nothing can be shown")
         socket.push(update(first, text: "First line kept."))
         try await eventually("its late English is still shown") { f.service.text == "First line kept." }
+    }
+
+    /// 100 never gets English. The unstamped line after it does, and 104 is ready and due: neither waits eight seconds.
+    @MainActor static func unstampedBetween() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        try await f.start()
+        let socket = f.network.sockets[0]
+        socket.push(row(210, text: "", at: 100, english: false))
+        let middle = row(211, text: "", english: false, programmeStamp: false)
+        socket.push(middle)
+        try await eventually("both sources start translation") { f.network.translations == 2 }
+        socket.push(row(212, text: "Stamped and due.", at: 104))
+        f.player.now = 104
+        try await Task.sleep(for: .milliseconds(900))
+        socket.push(update(middle, text: "No stamp, translated."))
+        try await eventually("the unstamped line shows once translated", timeout: 1) { f.service.text == "No stamp, translated." }
+        f.player.now = 107
+        try await eventually("and the stamped line follows it", timeout: 1) { f.service.text == "Stamped and due." }
+    }
+
+    /// 100 never gets English; 108 does, ahead of 104 in the queue. 104 is due and shows at once.
+    @MainActor static func outOfOrderReady() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        try await f.start()
+        let socket = f.network.sockets[0]
+        socket.push(row(213, text: "", at: 100, english: false))
+        let later = row(214, text: "", at: 108, english: false)
+        socket.push(later)
+        try await eventually("both sources start translation") { f.network.translations == 2 }
+        socket.push(row(215, text: "Due now.", at: 104))
+        f.player.now = 104
+        try await Task.sleep(for: .milliseconds(900))
+        socket.push(update(later, text: "Later line."))
+        try await eventually("the due line shows without the head's deadline", timeout: 1) { f.service.text == "Due now." }
+        f.player.now = 108
+        try await eventually("the later line keeps its own time", timeout: 1) { f.service.text == "Later line." }
     }
 
     @MainActor static func severalStalled() async throws {

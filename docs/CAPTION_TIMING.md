@@ -61,7 +61,7 @@ Final automated gate for these measured clock regressions:47/47 actual-service s
 
 ## Sustained speech and stalled translations, December 2026
 
-A missing translation can wait up to eight seconds while the next line is still in the future. After 750 ms a newer translated line that is already due on the same playback clock can retire the missing line. The app reports the omission and ignores delayed responses for the retired line. Older, stale and future rows cannot force this change. When several lines are waiting ahead of the ready one, all of them must be able to give way; otherwise none is retired.
+A missing translation can wait up to eight seconds while the next line is still in the future. After 750 ms a newer translated line that is already due on the same playback clock can retire the missing line. The app reports the omission and ignores delayed responses for the retired line. Older, stale and future rows cannot force this change. When several lines are waiting ahead of a ready one, every line still without English must be able to give way to it; otherwise none is retired.
 
 The shared queue now balances the last two screens by whole words. It can trim unused speech time from an unseen caption when the next start is known, targeting 20 characters per second and allowing up to 22 when catching up. Every screen lasts at least two seconds. A visible caption retains its scheduled end. Two short fragments can appear together when their starts are within one second.
 

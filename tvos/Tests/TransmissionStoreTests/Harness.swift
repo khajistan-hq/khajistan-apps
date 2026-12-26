@@ -269,7 +269,10 @@ func silentFile() async -> URL {
             Site.set { Site.password = "one" }
             await app.transmission.loadSchedule()
             await app.auth.signOut()
-            report(app.transmission.programming == nil, "signing out takes the gated month")
+            let gone = app.transmission.programming == nil
+            // The reload that signing out starts is answered before the next case counts requests.
+            let settled = await until { app.transmission.schedule == .needsPreviewPassword(nil) }
+            report(gone && settled, "signing out takes the gated month")
         }
         // A month anyone can read is not the password's.
         do {

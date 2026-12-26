@@ -601,14 +601,20 @@ final class LiveCaptionSession {
                 let now = ContinuousClock.now
                 let expired = now >= head.deadline
                 if !expired {
-                    let grace = head.deadline.advanced(by: .seconds(CaptionRules.translationBlockingWait - CaptionRules.translationWait))
-                    guard now >= grace, let clock = player?.captionClock,
-                          let next = waiting.dropFirst().first(where: { $0.ready && $0.english != nil }),
-                          CaptionRules.successorIsDue(after: head.row, next: next.row,
-                              programmeNow: clock.programDate?.timeIntervalSince1970,
-                              mediaNow: clock.now, behindLive: effectiveHold(clock),
-                              seekable: clock.window != nil, wallNow: Date().timeIntervalSince1970,
-                              canAdjust: next.canAdjust) else { return }
+                    guard let clock = player?.captionClock,
+                          let ready = waiting.firstIndex(where: { $0.ready && $0.english != nil }) else { return }
+                    let next = waiting[ready]
+                    // Every line waiting ahead of the ready one must be able to give way. Rows can
+                    // arrive out of order: dropping this one behind another that stays loses it
+                    // and shows nothing sooner.
+                    guard waiting[..<ready].allSatisfy({ row in
+                        now >= row.deadline.advanced(by: .seconds(CaptionRules.translationBlockingWait - CaptionRules.translationWait)) &&
+                        CaptionRules.successorIsDue(after: row.row, next: next.row,
+                            programmeNow: clock.programDate?.timeIntervalSince1970,
+                            mediaNow: clock.now, behindLive: effectiveHold(clock),
+                            seekable: clock.window != nil, wallNow: Date().timeIntervalSince1970,
+                            canAdjust: next.canAdjust)
+                    }) else { return }
                 }
                 waiting.removeFirst()
                 translationTasks.removeValue(forKey: head.seq)?.cancel()

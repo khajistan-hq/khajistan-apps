@@ -294,6 +294,8 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
             ("due translated speech bypasses a stalled head within one second", readySpeechLatency),
             ("future translated speech preserves the pending head", futureReadySpeech),
             ("out-of-order older speech cannot retire a newer pending source", olderReadySpeech),
+            ("a line is not dropped behind a later one that stays", interveningPending),
+            ("several stalled lines all give way to due speech", severalStalled),
             ("unstamped due translated speech bypasses a stalled head", unstampedReadySpeech),
             ("translation absolute deadline and late result", translationDeadline),
             ("unstamped future line cannot retire earlier speech", unstampedFutureSpeech),
@@ -870,6 +872,35 @@ func decodeSentence(_ frame: String) -> CaptionWireRow? {
         socket.push(update(original, text: "Newer translated speech survives."))
         f.player.now = 104
         try await eventually("newer source remains eligible") { f.service.text == "Newer translated speech survives." }
+    }
+
+    /// 100 and 108 wait for English, then 104 arrives ready: 108 cannot give way to it, so 100 is kept.
+    @MainActor static func interveningPending() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        try await f.start()
+        let socket = f.network.sockets[0]
+        let first = row(193, text: "", at: 100, english: false)
+        socket.push(first)
+        socket.push(row(194, text: "", at: 108, english: false))
+        try await eventually("both sources start translation") { f.network.translations == 2 }
+        socket.push(row(195, text: "Ready between them.", at: 104))
+        f.player.now = 104
+        try await Task.sleep(for: .milliseconds(1250))
+        try check(f.service.text == nil && f.service.note != CaptionRules.skippedTranslationLine, "the first line is not dropped while nothing can be shown")
+        socket.push(update(first, text: "First line kept."))
+        try await eventually("its late English is still shown") { f.service.text == "First line kept." }
+    }
+
+    @MainActor static func severalStalled() async throws {
+        let f = try Fixture(); defer { f.finish() }
+        try await f.start()
+        let socket = f.network.sockets[0]
+        socket.push(row(196, text: "", at: 100, english: false))
+        socket.push(row(197, text: "", at: 102, english: false))
+        try await eventually("both sources start translation") { f.network.translations == 2 }
+        socket.push(row(198, text: "Due after both.", at: 104))
+        f.player.now = 104
+        try await eventually("due speech passes both within one second plus scheduling margin", timeout: 1.4) { f.service.text == "Due after both." }
     }
 
     @MainActor static func unstampedReadySpeech() async throws {

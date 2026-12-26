@@ -576,47 +576,6 @@ struct GuideRowsWindow<Row: View>: View {
     }
 }
 
-/// One channel in a guide (the Receiver's or Transmission's). The lit row takes the focus plate
-/// and its text the plate's colours.
-struct GuideRow: View {
-    let number: Int
-    let name: String
-    /// The line under the name: the place, or on Transmission what is on now.
-    let place: String
-    let medium: String
-    let id: String
-    let live: Bool
-    let lit: Bool
-    @Environment(\.palette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let look = lit ? palette.onFocusPlate : palette
-        HStack(spacing: 22) {
-            GuideNumber(number: number).frame(width: 60, alignment: .trailing)
-            MediumMark(medium: medium)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name).kjName(30).lineLimit(1)
-                if !place.isEmpty { Text(place).kjSmall(faint: true).lineLimit(1) }
-            }
-            Spacer(minLength: 12)
-            if live { Kicker("\u{25CF} Live").fixedSize() }
-        }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 16)
-        .environment(\.palette, look)
-        .foregroundStyle(look.ink)
-        // As tvOS moves focus: the row left lets go of its plate and the row reached takes it
-        // while the rows scroll; no plate travels between rows. Lifted as any focused control
-        // is (DESIGN: focus is the plate at 1.03), and not under Reduce Motion.
-        .background(lit ? palette.focusPlate : palette.focusPlate.opacity(0))
-        .scaleEffect(lit && !reduceMotion ? 1.03 : 1)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("guide-\(id)")
-        .accessibilityAddTraits(lit ? .isSelected : [])
-    }
-}
-
 /// A row's channel number: the kicker's face and colour without its letter spacing, which spread
 /// "10" across the cell as "1 0".
 struct GuideNumber: View {

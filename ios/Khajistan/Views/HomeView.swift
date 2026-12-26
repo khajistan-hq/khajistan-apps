@@ -41,11 +41,6 @@ struct HomeView: View {
         .task(id: model.auth.previewPassword) { if hasFilm { await model.films.load() } }
     }
 
-    /// The menu's rooms the app draws inside ROOMS, in the menu's order.
-    static var nativeRooms: [ArchiveDestination] {
-        ArchiveDestination.doorsInThisBuild.flatMap(\.rooms).filter { $0.nativeRoom?.opensInRooms == true }
-    }
-
     /// Every room the app draws itself, Chat included, in the menu's order.
     private var appRooms: [ArchiveDestination] {
         ArchiveDestination.doorsInThisBuild.flatMap(\.rooms).filter {

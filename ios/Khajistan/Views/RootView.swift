@@ -227,25 +227,3 @@ struct HouseTabBar: View {
         .background(palette.ground.ignoresSafeArea(edges: .bottom))
     }
 }
-
-/// A page title block: the kicker above (where it sits in the site), the title, and a line.
-struct PageHead: View {
-    let kicker: String?
-    let title: String
-    let line: String?
-
-    init(kicker: String? = nil, _ title: String, line: String? = nil) {
-        self.kicker = kicker
-        self.title = title
-        self.line = line
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let kicker { Kicker(kicker) }
-            Text(title).kjDisplay().accessibilityAddTraits(.isHeader)
-            if let line { Text(line).kjBody() }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}

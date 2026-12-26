@@ -190,11 +190,6 @@ struct TransmissionView: View {
         .padding(.leading, -26)
     }
 
-    static func shortName(_ name: String, number: Int) -> String {
-        let prefix = "Channel \(number) \u{00B7} "
-        return name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : name
-    }
-
     // MARK: - Choosing
 
     /// The tab's first press plays a channel, once a visit, when nothing else is opening one.

@@ -641,14 +641,21 @@ final class LiveCaptionSession {
                 let now = ContinuousClock.now
                 let expired = now >= head.deadline
                 if !expired {
-                    let grace = head.deadline.advanced(by: .seconds(CaptionRules.translationBlockingWait - CaptionRules.translationWait))
-                    guard now >= grace, let clock = player?.captionClock,
-                          let next = waiting.dropFirst().first(where: { $0.ready && $0.english != nil }),
-                          CaptionRules.successorIsDue(after: head.row, next: next.row,
-                              programmeNow: clock.programDate?.timeIntervalSince1970,
-                              mediaNow: clock.now, behindLive: effectiveHold(clock),
-                              seekable: clock.window != nil, wallNow: Date().timeIntervalSince1970,
-                              canAdjust: next.canAdjust) else { return }
+                    guard let clock = player?.captionClock else { return }
+                    // Some translated line must be due, with every line still waiting ahead of it able
+                    // to give way. Rows can arrive out of order: dropping this one behind another
+                    // that stays loses it and shows nothing sooner.
+                    guard waiting.indices.contains(where: { due in
+                        waiting[due].ready && waiting[due].english != nil && waiting[..<due].allSatisfy { row in
+                            row.ready ||
+                            now >= row.deadline.advanced(by: .seconds(CaptionRules.translationBlockingWait - CaptionRules.translationWait)) &&
+                            CaptionRules.successorIsDue(after: row.row, next: waiting[due].row,
+                                programmeNow: clock.programDate?.timeIntervalSince1970,
+                                mediaNow: clock.now, behindLive: effectiveHold(clock),
+                                seekable: clock.window != nil, wallNow: Date().timeIntervalSince1970,
+                                canAdjust: waiting[due].canAdjust)
+                        }
+                    }) else { return }
                 }
                 trace(8, row: head.row)
                 waiting.removeFirst()

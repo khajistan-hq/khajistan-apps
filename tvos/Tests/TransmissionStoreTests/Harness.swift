@@ -181,6 +181,13 @@ func silentFile() async -> URL {
         Site.month = Data(#"{"_meta":{"channels":[{"id":"one","number":1,"name":"Channel 1"}]},"shows":{"s":{"slug":"s","name":"Show"}},"programme_order":["p0","p1"],"programmes":{\#(programmes.joined(separator: ","))},"days":[\#(days.joined(separator: ","))]}"#.utf8)
 
         await schedule()
+        #if STORE_TVOS
+        // Days up to today only, so this body is the current month on any date.
+        let whole = Site.month
+        Site.month = Data(#"{"_meta":{"channels":[{"id":"one","number":1,"name":"Channel 1"}]},"shows":{"s":{"slug":"s","name":"Show"}},"programme_order":["p0","p1"],"programmes":{\#(programmes.joined(separator: ","))},"days":[\#(days.prefix(3).joined(separator: ","))]}"#.utf8)
+        await turn()
+        Site.month = whole
+        #endif
         let file = await silentFile()
         defer { try? FileManager.default.removeItem(at: file) }
         await fade(file)
@@ -262,7 +269,10 @@ func silentFile() async -> URL {
             Site.set { Site.password = "one" }
             await app.transmission.loadSchedule()
             await app.auth.signOut()
-            report(app.transmission.programming == nil, "signing out takes the gated month")
+            let gone = app.transmission.programming == nil
+            // The reload that signing out starts is answered before the next case counts requests.
+            let settled = await until { app.transmission.schedule == .needsPreviewPassword(nil) }
+            report(gone && settled, "signing out takes the gated month")
         }
         // A month anyone can read is not the password's.
         do {
@@ -289,6 +299,41 @@ func silentFile() async -> URL {
         }
     }
 
+    #if STORE_TVOS
+    /// The month after is held with its own password mark, or none, and keeps it when the clock turns.
+    static func turn() async {
+        for open in [true, false] {
+            let app = model(password: "one"), store = app.transmission
+            Site.set { Site.password = "one" }
+            await store.loadSchedule()
+            if open { Site.set { Site.password = nil } }   // the schedule became public
+            let brought = await store.testFetchNext()
+            store.testTurn()
+            let before = Site.asked.schedules
+            await store.loadSchedule()
+            let promoted = Site.asked.schedules == before && store.schedule == .ready
+            app.auth.clearPreviewPassword()
+            let held = store.programming != nil
+            report(brought && promoted && held == open,
+                   open ? "a public month taken in at the turn stays when the old password is cleared"
+                        : "a month its password opened goes with the password, also after the turn")
+            await quiet()   // what clearing the password asked for is in before the app goes
+            withExtendedLifetime(app) {}
+        }
+        // This month is public and the one after is not: only that one goes.
+        let app = model(password: "one"), store = app.transmission
+        await store.loadSchedule()
+        Site.set { Site.password = "one" }
+        let brought = await store.testFetchNext()
+        let held = store.nextProgramming != nil
+        app.auth.clearPreviewPassword()
+        report(brought && held && store.nextProgramming == nil && store.programming != nil,
+               "a month after that the password opened goes with it, and the public month held stays")
+        await quiet()
+        withExtendedLifetime(app) {}
+    }
+    #endif
+
     // MARK: The crossfade's outgoing file
 
     static func fade(_ file: URL) async {
@@ -296,13 +341,14 @@ func silentFile() async -> URL {
         player.attach(url: file, seekTo: nil, title: "", subtitle: nil)
         let up = await until { player.state == .playing && player.player.volume > 0.99 }
         player.testLetGo(over: 60)
-        try? await Task.sleep(for: .milliseconds(300))
+        let fell = await until(10) { player.player.volume < 0.995 }
         player.pause()
         let left = player.player.volume
         player.resume()
         let on = await until { player.state == .playing }
-        try? await Task.sleep(for: .milliseconds(700))
-        report(up && on && left > 0.5 && player.player.volume > 0.3,
+        var top = player.player.volume
+        let fallsOn = await until(10) { top = max(top, player.player.volume); return player.player.volume < left - 0.01 }
+        report(up && fell && on && fallsOn && top <= left + 0.001 && left > 0.5 && player.player.volume > 0.3,
                "an outgoing file paused and played again goes on falling from where it was (\(left) then \(player.player.volume))")
         player.stop()
     }
@@ -404,6 +450,32 @@ func silentFile() async -> URL {
             PlayerController.testActive?.toggle()
             let joined = await until(10) { Site.asked.signings == before + 2 && store.player.player.currentItem != nil }
             report(joining && held && joined, "one button: Play joins, a press while it joins pauses, the next joins again")
+            store.stop()
+            withExtendedLifetime(app) {}
+        }
+        // A signal that failed to start is tried again by one press, not two.
+        do {
+            let (app, store) = await onAir(file)
+            store.player.state = .failed("The signal did not start.")
+            let before = Site.asked.signings
+            PlayerController.testActive?.toggle()
+            let joined = await until(10) { Site.asked.signings == before + 1 }
+            report(joined, "one button: a press on a signal that failed tries it again")
+            store.stop()
+            withExtendedLifetime(app) {}
+        }
+        // Play then Pause before the join has begun: the Pause is the last word. Then Play joins.
+        do {
+            let (app, store) = await onAir(file)
+            PlayerController.testActive?.pause()
+            let before = Site.asked.signings
+            PlayerController.testActive?.resume()
+            PlayerController.testActive?.pause()
+            await quiet()
+            let held = Site.asked.signings == before && store.player.state == .paused && UIApplication.shared.held.isEmpty
+            PlayerController.testActive?.resume()
+            let joined = await until(10) { Site.asked.signings == before + 1 }
+            report(held && joined, "a Pause straight after the lock screen's Play is kept, and the next Play joins")
             store.stop()
             withExtendedLifetime(app) {}
         }

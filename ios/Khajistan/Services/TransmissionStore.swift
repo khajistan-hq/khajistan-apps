@@ -402,7 +402,14 @@ final class TransmissionStore {
         // Held from here, before the old file is stopped: a paused app may have been suspended, and
         // would be again before the schedule, the address and the first sound are in.
         let awake = AwakeHold()
+        // A Pause, a Stop or another channel between now and the task's turn calls the join off.
+        // A Pause on the lock screen moves no generation, only the flag of the player it reached.
+        let asked = generation, paused = [playerA.pausedByViewer, playerB.pausedByViewer]
         Task {
+            guard generation == asked, paused == [playerA.pausedByViewer, playerB.pausedByViewer] else {
+                awake.end()
+                return
+            }
             await tune(channel: channelNumber, keepingCard: true)
             switch phase {
             case .onAir, .tuning: break

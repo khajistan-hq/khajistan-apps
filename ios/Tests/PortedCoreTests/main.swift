@@ -1375,14 +1375,20 @@ func realProgrammingDecodesInEveryMonth() throws {
         let rawProgrammes = try require(raw["programmes"] as? [String: [String: Any]])
         try expectEqual(p.programmes.count, rawProgrammes.count, month)
         try expectEqual(p.programme_order.count, p.programmes.count, month)
-        // Channels are numbered from 1 with no gap, and each id names one channel: two before
-        // 2026-11-04, seven after.
+        // Channels are listed in number order from 1, and each id names one channel. Two numbers are
+        // empty on purpose: 27 was folded into 1 (2026-11-27), and 33 is on the website only, so it
+        // must never reach this file. Any other gap is a channel lost from the schedule.
         let numbers = StationClock.channelNumbers(p)
         try expect(!numbers.isEmpty, "\(month): no channels")
-        try expectEqual(numbers.sorted(), Array(1...numbers.count), month)
+        try expectEqual(numbers, (1...numbers.max()!).filter { $0 != 27 && $0 != 33 }, month)
         // The phone's next and previous go round the dial: next from the last is the first.
         try expectEqual(StationClock.channel(p, from: numbers.last!, step: 1), numbers.first!, month)
         try expectEqual(StationClock.channel(p, from: numbers.first!, step: -1), numbers.last!, month)
+        // And they step over an empty number to the next channel, in both directions.
+        for (a, b) in zip(numbers, numbers.dropFirst()) {
+            try expectEqual(StationClock.channel(p, from: a, step: 1), b, month)
+            try expectEqual(StationClock.channel(p, from: b, step: -1), a, month)
+        }
         let ids = Set(p._meta.channels.map(\.id))
         try expectEqual(ids.count, numbers.count, "\(month): a channel id is used twice")
         for id in p.programme_order { _ = try require(p.programmes[id], "\(month): \(id) is in programme_order and not in programmes") }
@@ -1398,9 +1404,9 @@ func realProgrammingDecodesInEveryMonth() throws {
                     slots += 1
                     try expect(!slot.programmes.isEmpty && slot.programmes.allSatisfy { $0 >= 0 && $0 < p.programme_order.count },
                                "\(month) \(day.date) \(slot.start): a roster index is out of range")
-                    // A strip starts inside its own day and may run past midnight (2026-11-08), never
-                    // into a third day.
-                    try expect(slot.startSecond >= 0 && slot.startSecond < StationClock.daySeconds && slot.lengthSeconds > 0
+                    // A strip is filed under the day its evening began, so it may run past midnight, or
+                    // start after it (kj-station-clock.js slotAt), but never reach into a third day.
+                    try expect(slot.startSecond >= 0 && slot.lengthSeconds > 0
                                && slot.endSecond <= 2 * StationClock.daySeconds, "\(month) \(day.date) \(slot.start): a strip out of its day")
                     try expect(p.shows[slot.show] != nil, "\(month): slot names an unknown show \(slot.show)")
                     try expectEqual(StationClock.clockLabel(slot.start_minute), slot.start, "\(month) \(day.date)")

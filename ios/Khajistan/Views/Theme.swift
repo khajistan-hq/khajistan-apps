@@ -100,8 +100,6 @@ struct Palette: Equatable {
     var plainTab: Palette {
         Palette(copy: self, ground: ground, ink: ink, accent: ink, faint: faint)
     }
-
-    var uiGround: UIColor { UIColor(ground) }
 }
 
 private struct PaletteKey: EnvironmentKey {

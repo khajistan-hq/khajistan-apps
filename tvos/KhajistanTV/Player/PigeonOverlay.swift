@@ -104,7 +104,6 @@ final class PigeonOverlay {
     }
 
     /// Plays the armed flight over the picture, both videos started on the same host time.
-    /// Returns at once; `waitForEnd` returns when the bird has gone.
     func start() {
         guard let flight = armed, let item = colourPlayer.currentItem else { return }
         last = flight.name
@@ -156,10 +155,6 @@ final class PigeonOverlay {
     }
 
     var isFlying: Bool { showing }
-
-    func waitForEnd() async {
-        await ended?.wait()
-    }
 
     /// Takes the bird off at once.
     func clear() {
